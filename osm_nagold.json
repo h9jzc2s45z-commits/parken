@@ -1,0 +1,169 @@
+{
+ "generator": "Overpass API snapshot 2026-12-02",
+ "copyright": "© OpenStreetMap contributors, ODbL",
+ "elements": [
+  {
+   "type": "node",
+   "id": 255465559,
+   "lat": 48.5519891,
+   "lon": 8.7243249,
+   "tags": {
+    "amenity": "parking",
+    "fee": "yes",
+    "layer": "-1",
+    "name": "Traube-Center",
+    "parking": "underground",
+    "wheelchair": "limited"
+   }
+  },
+  {
+   "type": "node",
+   "id": 255857019,
+   "lat": 48.5526323,
+   "lon": 8.7244268,
+   "tags": {
+    "amenity": "parking",
+    "fee": "yes",
+    "layer": "-1",
+    "parking": "underground"
+   }
+  },
+  {
+   "type": "node",
+   "id": 506196808,
+   "lat": 48.5533943,
+   "lon": 8.7216761,
+   "tags": {
+    "access": "yes",
+    "amenity": "parking",
+    "charge": "0.80 EUR / 0.5 hour",
+    "fee": "no",
+    "fee:conditional": "yes @ (stay > 1 hour AND Mo-Sa; PH off)",
+    "layer": "-1",
+    "parking": "multi-storey",
+    "wheelchair": "no"
+   }
+  },
+  {
+   "type": "node",
+   "id": 3364074326,
+   "lat": 48.5530506,
+   "lon": 8.7233723,
+   "tags": {
+    "access": "yes",
+    "amenity": "parking",
+    "fee": "yes",
+    "fee:conditional": "yes @ (stay > 1 hour AND Mo-Sa; PH off)",
+    "fixme": "Zufahrt zum Parkhaus. Parkhaus fehlt.",
+    "layer": "-1",
+    "name": "Tiefgarage Innenstadt Nord",
+    "parking": "underground"
+   }
+  },
+  {
+   "type": "node",
+   "id": 13570871920,
+   "lat": 48.5549343,
+   "lon": 8.7263336,
+   "tags": {
+    "access": "private",
+    "amenity": "parking",
+    "layer": "-1",
+    "parking": "underground"
+   }
+  },
+  {
+   "type": "node",
+   "id": 13570871973,
+   "lat": 48.5545272,
+   "lon": 8.7249282,
+   "tags": {
+    "access": "private",
+    "amenity": "parking",
+    "layer": "-1",
+    "parking": "underground"
+   }
+  },
+  {
+   "type": "way",
+   "id": 23689305,
+   "center": {
+    "lat": 48.5496688,
+    "lon": 8.7327129
+   },
+   "tags": {
+    "amenity": "parking",
+    "building": "parking",
+    "parking": "multi-storey"
+   }
+  },
+  {
+   "type": "way",
+   "id": 40451099,
+   "center": {
+    "lat": 48.5415816,
+    "lon": 8.7214991
+   },
+   "tags": {
+    "amenity": "parking",
+    "fee": "yes",
+    "operator": "Kreiskrankenhaus",
+    "parking": "multi-storey"
+   }
+  },
+  {
+   "type": "way",
+   "id": 345328362,
+   "center": {
+    "lat": 48.5496095,
+    "lon": 8.7217265
+   },
+   "tags": {
+    "amenity": "parking",
+    "building": "yes",
+    "parking": "multi-storey"
+   }
+  },
+  {
+   "type": "way",
+   "id": 345329974,
+   "center": {
+    "lat": 48.5489405,
+    "lon": 8.7227227
+   },
+   "tags": {
+    "access": "yes",
+    "amenity": "parking",
+    "building": "parking",
+    "capacity": "300",
+    "capacity:disabled": "yes",
+    "capacity:parent": "yes",
+    "capacity:women": "yes",
+    "fee": "yes",
+    "lit": "yes",
+    "name": "Parkhaus Waldach-Passage",
+    "opening_hours": "24/7",
+    "parking": "multi-storey",
+    "supervised": "no",
+    "surface": "paved",
+    "toilets:wheelchair": "yes",
+    "wheelchair": "yes"
+   }
+  },
+  {
+   "type": "way",
+   "id": 1083478271,
+   "center": {
+    "lat": 48.5447252,
+    "lon": 8.7298358
+   },
+   "tags": {
+    "access": "customers",
+    "amenity": "parking",
+    "building": "parking",
+    "fee": "no",
+    "parking": "multi-storey"
+   }
+  }
+ ]
+}

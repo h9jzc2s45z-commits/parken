@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Parken Stuttgart</title>
+  <meta name="description" content="Freie Plätze in den Parkhäusern von Stuttgart und Nagold – Echtzeitdaten von MobiData BW, sonst gekennzeichnete Schätzungen.">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Parken">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <label class="city-pill" title="Stadt wählen">
+        <span class="sr-only">Stadt</span>
+        <select id="city"></select>
+      </label>
+      <h1 id="title">Parken</h1>
+      <button id="refresh" class="icon-btn" aria-label="Aktualisieren" title="Aktualisieren">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <div class="topbar-row controls" id="list-controls">
+      <label class="select-wrap">
+        <span>Sortieren</span>
+        <select id="sort">
+          <option value="free">Freie Plätze</option>
+          <option value="distance">Entfernung</option>
+          <option value="name">Name</option>
+        </select>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" id="show-static">
+        <span>Ohne Echtzeit zeigen</span>
+      </label>
+    </div>
+  </header>
+
+  <main>
+    <section id="list-view" class="view"></section>
+    <section id="map-view" class="view" hidden>
+      <div id="map"></div>
+      <button id="locate" class="icon-btn floating" aria-label="Mein Standort" title="Mein Standort">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l18-8-8 18-2-8-8-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      </button>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Ansicht">
+    <button class="tab" data-tab="list" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      Liste
+    </button>
+    <button class="tab" data-tab="map">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      Karte
+    </button>
+  </nav>
+
+  <dialog id="detail" aria-labelledby="detail-title"></dialog>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
