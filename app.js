@@ -355,10 +355,11 @@ function row(site) {
   const typeText = site.segments > 1 ? `${site.typeLabel} (${site.segments} Abschnitte)` : site.typeLabel;
   const sub = [typeText, isDestination() ? `${dist} zum Ziel` : dist].filter(Boolean).join(' · ');
   const meta = site.isLive || !est ? `<div class="meta">${esc(formatStand(site.isLive ? site.updated : null))}</div>` : badge;
+  const customers = site.customersOnly ? '<span class="badge neutral">Laut OSM nur für Kunden</span>' : '';
   return `<div class="row">
     <button class="row-open" data-id="${esc(site.id)}">
       <div class="row-main">
-        <div class="row-text"><div class="name">${esc(nameOf(site))}</div><div class="sub">${esc(sub)}</div>${meta}</div>
+        <div class="row-text"><div class="name">${esc(nameOf(site))}</div><div class="sub">${esc(sub)}</div>${meta}${customers}</div>
         <div class="free">${freeBlock(site)}</div>
       </div>
       ${barBlock(site)}
@@ -919,6 +920,7 @@ function renderDetail() {
   if (site.feeDescription) info.push(infoRow('Gebühren', site.feeDescription));
   else if (site.feeMixed) info.push(infoRow('Gebühren', 'teils kostenpflichtig (Parkschein/Parkuhr)'));
   else if (site.hasFee != null) info.push(infoRow('Gebühren', site.hasFee ? 'kostenpflichtig' : 'kostenlos'));
+  if (site.customersOnly) info.push(infoRow('Zufahrt', 'Laut OpenStreetMap nur für Kunden – Parkhäuser von Einkaufszentren stehen aber oft allen offen. Bitte Schild vor Ort beachten.'));
   if (site.maxStay) info.push(infoRow('Höchstparkdauer', formatStay(site.maxStay)));
   if (site.segments) info.push(infoRow('Umfang', `${site.segments} Abschnitt${site.segments > 1 ? 'e' : ''}${site.totalCapacity ? ` mit zusammen ca. ${formatNumber(site.totalCapacity)} Plätzen` : ''}`));
   if (site.rule) info.push(infoRow('Regeln (häufigste)', site.rule));
@@ -1043,7 +1045,7 @@ function render() {
 // ---------- Start ----------
 
 // Zwischenspeicher früherer Versionen aufräumen.
-try { Object.keys(localStorage).filter((k) => /^osm:v[123]:|^city$/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch { /* egal */ }
+try { Object.keys(localStorage).filter((k) => /^osm:v[1-4]:|^street:v1:|^city$/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch { /* egal */ }
 
 updateTopHeight();
 refresh();

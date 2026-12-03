@@ -115,6 +115,8 @@ main { max-width: 720px; margin: 0 auto; }
   padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
   color: var(--est); background: var(--est-bg);
 }
+.badge.neutral { color: var(--muted); background: var(--track); }
+.row-text .badge { margin-right: 4px; }
 .footer { color: var(--muted); font-size: 12px; margin: 10px 4px 0; }
 .footer p { margin: 4px 0; }
 .empty { padding: 28px 0; text-align: center; color: var(--muted); }

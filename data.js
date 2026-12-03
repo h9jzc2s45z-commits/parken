@@ -71,9 +71,12 @@ function usable(s) {
   if (!s.lat || !s.lon) return false;
   if (s.official_region_code && !s.official_region_code.startsWith(REGION.code)) return false;
   if (!s.official_region_code && !inRegion({ lat: +s.lat, lon: +s.lon })) return false;
-  const types = (s.restrictions || []).map((r) => r.type).filter(Boolean);
+  const limits = (s.restrictions || []).filter((r) => r.type);
+  const types = limits.map((r) => r.type);
   if (types.includes('TRUCK') || types.includes('BUS')) return false;
-  if (types.length && types.every((t) => ONLY_FOR.has(t)) && !/öffentlichkeit|parkschein/i.test(s.name || '')) return false;
+  // Mit Anzahl („davon 2 Behindertenplätze“) ist es nur ein Teil der Anlage – der Rest bleibt für alle nutzbar.
+  const partial = limits.every((r) => r.capacity != null) && limits.reduce((n, r) => n + r.capacity, 0) < (s.capacity || 1);
+  if (types.length && !partial && types.every((t) => ONLY_FOR.has(t)) && !/öffentlichkeit|parkschein/i.test(s.name || '')) return false;
   return true;
 }
 
@@ -91,7 +94,7 @@ async function fromMobiData(place) {
 
 const STREET_DAYS = 1;
 const GENERIC_STREET = /^(straßen-?parkplatz|straßenparkplatz|parkplatz|parkstreifen|parken|bewohner-parkplatz.*)$/i;
-const streetKey = (place) => `street:v1:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`;
+const streetKey = (place) => `street:v2:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`;
 
 /** Häufigster Wert einer Liste. */
 function mode(values) {
@@ -291,7 +294,7 @@ export function combine(place, realtimeRaws, osm, streets = [], now = new Date()
       match.max_height ??= o.max_height;
       match.osm_url ??= o.osm_url;
       if (!match.name || /^(Parkplatz|Straßen-Parkplatz)$/.test(match.name)) match.osm_name = o.name;
-    } else if (!near.some((r) => r.source === 'osm' && distanceMeters(r, o) < 40)) {
+    } else if (!near.some((r) => r.source === 'osm' && (distanceMeters(r, o) < 40 || sameGarage(r, o)))) {
       const r = { ...o };
       raws.push(r); index.add(r);
     }
@@ -306,6 +309,9 @@ export function combine(place, realtimeRaws, osm, streets = [], now = new Date()
 /** Parkhaus/Tiefgarage nur mit Parkhaus, Parkplatz nur mit Parkplatz zusammenlegen. */
 const GROUP = { CAR_PARK: 'g', UNDERGROUND: 'g', OFF_STREET_PARKING_GROUND: 'l', OTHER: 'l', ON_STREET: 's' };
 const sameKind = (a, b) => (GROUP[a.type] || 'l') === (GROUP[b.type] || 'l');
+
+/** Dasselbe Parkhaus zweimal in OSM (z. B. Umriss und Einfahrt)? */
+const sameGarage = (a, b) => GROUP[a.type] === 'g' && GROUP[b.type] === 'g' && !a.unnamed && a.name === b.name && distanceMeters(a, b) < 150;
 
 /** Nächstgelegener Ort (Stadt/Gemeinde) mit Entfernung zum Ortszentrum. */
 function townFor(site, place, places) {
@@ -351,7 +357,7 @@ export function makeSite(r, place, places = [], now = new Date()) {
     displayAddress: r.address || null,
     capacity: r.capacity, capacityEstimated: !!r.capacity_estimated && !isLive,
     isLive, isClosed, updated, totalCapacity, freeSpaces, occupancy, level,
-    feeDescription: r.fee_description || null, hasFee: r.has_fee ?? null,
+    feeDescription: r.fee_description || null, hasFee: r.has_fee ?? null, customersOnly: !!r.customers,
     maxHeight: r.max_height || null, openingHours: r.opening_hours || null, openingText: r.opening_text || null,
     publicUrl: r.public_url || null, operatorName: r.operator_name || null,
     isParkAndRide, osmUrl: r.osm_url || null,

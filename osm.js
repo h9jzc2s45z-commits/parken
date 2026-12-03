@@ -111,7 +111,16 @@ const centerOf = (e) => {
   return null;
 };
 
-const BAD_ACCESS = ['private', 'customers', 'no', 'permissive_customers', 'delivery', 'employees', 'residents', 'permit', 'agricultural', 'forestry'];
+const BAD_ACCESS = ['private', 'no', 'permissive_customers', 'delivery', 'employees', 'residents', 'permit', 'agricultural', 'forestry'];
+
+/** Werksparkplätze großer Firmen: oft als „geduldet“ eingetragen, gedacht aber für Beschäftigte. */
+const PLANT_OPERATOR = /^(daimler|mercedes[- ]benz|porsche|audi|robert bosch|bosch|sap|zf friedrichshafen)( group)?( truck)?( ag| se| gmbh)?$/i;
+const STAFF_NAME = /werksangeh|werksparkplatz|mitarbeiter|personalpark|betriebsangeh|beschäftigte/i;
+function isStaffOnly(t) {
+  if (STAFF_NAME.test(t.name || '')) return true;
+  return PLANT_OPERATOR.test((t.operator || '').trim()) && !['yes', 'public'].includes(t.access) && t.fee !== 'yes'
+    && !/museum|arena|besucher|kunden/i.test(t.name || '');
+}
 
 /** Kapazität aus Grundfläche × Etagen (ca. 27 m² je Stellplatz im Parkhaus, 25 m² auf Parkplätzen). */
 function estimateCapacity(e, t, garage) {
@@ -133,6 +142,10 @@ function estimateCapacity(e, t, garage) {
 function parkToRaw(e, garage) {
   const t = e.tags || {};
   if (BAD_ACCESS.includes(t.access) || BAD_ACCESS.includes(t['access:motor_vehicle'])) return null;
+  if (isStaffOnly(t)) return null;
+  // Kundenparkhäuser (Einkaufszentren) sind meist für alle offen und werden gekennzeichnet; Kundenparkplätze und Hotelgaragen fallen weg.
+  const customers = t.access === 'customers' || t['access:motor_vehicle'] === 'customers';
+  if (customers && (!garage || /hotel/i.test(t.name || ''))) return null;
   if (t.disused || t['disused:amenity'] || t.abandoned || t.construction) return null;
   const c = centerOf(e);
   if (!c) return null;
@@ -150,6 +163,7 @@ function parkToRaw(e, garage) {
   const capEstimate = Number.isFinite(capTag) && capTag > 0 ? null : estimateCapacity(e, t, garage);
   const cap = Number.isFinite(capTag) && capTag > 0 ? capTag : capEstimate;
   if (garage) {
+    if (customers && !t.name && t.fee !== 'yes' && (cap || 0) < 60) return null;
     if (!t.name && !publicHint && (underground || ((cap || 0) < 60))) return null;
   } else {
     // Parkplätze: kleine und unbekannte Flächen ohne Namen weglassen (meist Hof- oder Garagenstellplätze).
@@ -171,6 +185,7 @@ function parkToRaw(e, garage) {
     public_url: t.website || t['contact:website'] || null,
     operator_name: t.operator || null,
     has_fee: t.fee ? t.fee !== 'no' : null,
+    customers,
     park_and_ride: !!t.park_ride && t.park_ride !== 'no',
     osm_url: `https://www.openstreetmap.org/${e.type}/${e.id}`,
   };
@@ -204,10 +219,15 @@ export function contextFor(p, osm) {
 /** Bereitet die Overpass-Antwort kompakt auf: Parkmöglichkeiten, Orte und Umgebung (für die Schätzung). */
 function process(json) {
   let section = 'parking';
+  const staff = []; // Werksparkhäuser sind teils doppelt erfasst (Umriss + Anlage), der zweite Eintrag ohne Betreiber
   const parks = [], places = [], shops = [], food = [], pois = [], construction = [];
   for (const e of json.elements || []) {
     if (e.type === 'sep') { section = e.tags?.name; continue; }
-    if (section === 'parking' || section === 'lots') { const r = parkToRaw(e, section === 'parking'); if (r) parks.push(r); }
+    if (section === 'parking' || section === 'lots') {
+      const r = parkToRaw(e, section === 'parking');
+      if (r) parks.push(r);
+      else if (e.tags?.name && isStaffOnly(e.tags)) { const c = centerOf(e); if (c) staff.push({ name: e.tags.name, ...c }); }
+    }
     else if (section === 'places') {
       const pop = parseInt(String(e.tags?.population || '').replace(/[.\s]/g, ''), 10);
       if (e.tags?.name && e.lat != null) places.push({ name: e.tags.name, kind: e.tags.place, lat: e.lat, lon: e.lon, pop: Number.isFinite(pop) ? pop : null });
@@ -221,12 +241,13 @@ function process(json) {
       if (c) construction.push({ n: e.tags?.name || null, lat: +c.lat.toFixed(5), lon: +c.lon.toFixed(5) });
     }
   }
-  return { parks, places, env: { shops, food, pois, construction } };
+  const open = parks.filter((p) => !staff.some((s) => s.name === p.name && distanceMeters(s, p) < 300));
+  return { parks: open, places, env: { shops, food, pois, construction } };
 }
 
 /** Parkhäuser, Parkplätze + Umgebung um einen Ort; 7 Tage zwischengespeichert. */
 export async function loadOSM(place) {
-  const key = `osm:v4:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`;
+  const key = `osm:v5:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`;
   const cached = cache.get(key, CACHE_DAYS * 86400000);
   if (cached) return cached;
   const json = await fetchOverpass(buildQuery(place.lat, place.lon, place.radius));
@@ -236,5 +257,5 @@ export async function loadOSM(place) {
 }
 
 export function cachedOSM(place) {
-  return cache.get(`osm:v4:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`, CACHE_DAYS * 86400000);
+  return cache.get(`osm:v5:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`, CACHE_DAYS * 86400000);
 }
