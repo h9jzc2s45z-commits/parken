@@ -1,5 +1,5 @@
 // Service Worker: hält die App-Dateien offline bereit. Belegungsdaten kommen immer frisch aus dem Netz.
-const CACHE = 'parken-v2';
+const CACHE = 'parken-v3';
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'data.js', 'estimator.js', 'osm_nagold.json',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
@@ -26,7 +26,8 @@ self.addEventListener('fetch', (event) => {
   if (url.hostname.includes('mobidata-bw.de') || url.hostname.includes('openfreemap.org')) return;
   // App-Dateien: erst Netz (damit Updates ankommen), bei Offline der Cache.
   event.respondWith(
-    fetch(event.request)
+    // Eigene Dateien immer beim Server nachprüfen (no-cache), damit Updates sofort ankommen.
+    fetch(event.request, url.origin === location.origin ? { cache: 'no-cache' } : undefined)
       .then((res) => {
         if (res.ok && (url.origin === location.origin || url.hostname === 'cdnjs.cloudflare.com')) {
           const copy = res.clone();
