@@ -311,7 +311,9 @@ const GROUP = { CAR_PARK: 'g', UNDERGROUND: 'g', OFF_STREET_PARKING_GROUND: 'l',
 const sameKind = (a, b) => (GROUP[a.type] || 'l') === (GROUP[b.type] || 'l');
 
 /** Dasselbe Parkhaus zweimal in OSM (z. B. Umriss und Einfahrt)? */
-const sameGarage = (a, b) => GROUP[a.type] === 'g' && GROUP[b.type] === 'g' && !a.unnamed && a.name === b.name && distanceMeters(a, b) < 150;
+const coreName = (s) => s.toLowerCase().replace(/parkhaus|tiefgarage|einfahrt|ausfahrt|\b(am|im|an|der)\b/g, '').replace(/[^a-zäöüß0-9]/g, '');
+const sameGarage = (a, b) => GROUP[a.type] === 'g' && GROUP[b.type] === 'g' && !a.unnamed && !b.unnamed
+  && coreName(a.name) === coreName(b.name) && distanceMeters(a, b) < 200;
 
 /** Nächstgelegener Ort (Stadt/Gemeinde) mit Entfernung zum Ortszentrum. */
 function townFor(site, place, places) {

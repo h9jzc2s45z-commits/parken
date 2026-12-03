@@ -1,5 +1,5 @@
 // Service Worker: hält die App-Dateien offline bereit. Belegungsdaten kommen immer frisch aus dem Netz.
-const CACHE = 'parken-v7';
+const CACHE = 'parken-v8';
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'data.js', 'estimator.js', 'geo.js', 'osm.js', 'holidays.js', 'routing.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',

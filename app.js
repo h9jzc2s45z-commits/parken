@@ -29,7 +29,7 @@ const LIVE_CITIES = [
 ].map(([name, lat, lon, radius]) => ({ name, label: REGION.name, state: REGION.name, lat, lon, radius, kind: 'area' }));
 
 const KINDS = {
-  all: 'Alle', garage: 'Parkhäuser & Tiefgaragen', lot: 'Parkplätze', street: 'Straßenrand', pr: 'Park & Ride',
+  all: 'Alle', garage: 'Parkhäuser & Tiefgaragen', lot: 'Parkplätze', street: 'Straßenrand', pr: 'Park & Ride', customer: 'Kundenparkplätze',
 };
 const LIST_PAGE = 120; // Einträge je Abschnitt, mehr auf Wunsch
 
@@ -266,6 +266,10 @@ document.addEventListener('visibilitychange', () => {
 /** Filter „Art“: Parkhäuser, Parkplätze, Straßenrand, P+R. */
 function filtered(sites) {
   const k = state.kind;
+  // Kundenparkplätze (Supermärkte usw.) nur auf Wunsch: Wer dort nicht einkauft, riskiert eine Vertragsstrafe.
+  const customerLot = (s) => s.customersOnly && s.group === 'lot';
+  if (k === 'customer') return sites.filter(customerLot);
+  sites = sites.filter((s) => !customerLot(s));
   if (k === 'all') return sites;
   if (k === 'pr') return sites.filter((s) => s.isParkAndRide);
   return sites.filter((s) => s.group === k);
@@ -349,13 +353,15 @@ function timesText(site) {
   return [d ? `🚗 ${formatMinutes(d.s)}` : null, w ? `🚶 ${w.rough ? 'ca. ' : ''}${formatMinutes(w.s)}` : null].filter(Boolean).join(' · ');
 }
 
+const feeText = (s) => (s.feeMixed ? 'teils kostenpflichtig' : s.hasFee == null ? null : s.hasFee ? 'kostenpflichtig' : 'kostenlos');
+
 function row(site) {
   const est = site.isLive ? null : state.estimates.get(site.id);
   const dist = formatDistance(distanceOf(site));
   const typeText = site.segments > 1 ? `${site.typeLabel} (${site.segments} Abschnitte)` : site.typeLabel;
-  const sub = [typeText, isDestination() ? `${dist} zum Ziel` : dist].filter(Boolean).join(' · ');
+  const sub = [typeText, isDestination() ? `${dist} zum Ziel` : dist, feeText(site)].filter(Boolean).join(' · ');
   const meta = site.isLive || !est ? `<div class="meta">${esc(formatStand(site.isLive ? site.updated : null))}</div>` : badge;
-  const customers = site.customersOnly ? '<span class="badge neutral">Laut OSM nur für Kunden</span>' : '';
+  const customers = site.customersOnly ? `<span class="badge neutral">${site.group === 'lot' ? 'Nur für Kunden' : 'Laut OSM nur für Kunden'}</span>` : '';
   return `<div class="row">
     <button class="row-open" data-id="${esc(site.id)}">
       <div class="row-main">
@@ -382,10 +388,10 @@ function renderList() {
   if (state.error) parts.push(`<div class="error">⚠︎ ${esc(state.error)}</div>`);
   if (state.failed.length) parts.push(`<div class="notice">ⓘ <span>Gerade nicht erreichbar: ${esc(state.failed.join(', '))}.</span></div>`);
   if (state.osmStatus === 'loading' || state.streetStatus === 'loading') {
-    const what = [state.osmStatus === 'loading' ? 'Parkplätze und Umgebung aus OpenStreetMap' : null, state.streetStatus === 'loading' ? 'Straßenparkplätze von MobiData BW' : null].filter(Boolean).join(' und ');
+    const what = [state.osmStatus === 'loading' ? 'Parkplätze aus OpenStreetMap' : null, state.streetStatus === 'loading' ? 'Straßenparkplätze von MobiData BW' : null].filter(Boolean).join(' und ');
     parts.push(`<div class="notice">⏳ <span>Lade ${what} … Das kann beim ersten Mal bis zu einer Minute dauern.</span></div>`);
   } else if (state.osmStatus === 'error') {
-    parts.push('<div class="notice">ⓘ <span>OpenStreetMap ist gerade überlastet – Parkhäuser ohne Echtzeitdaten fehlen evtl. Tippe später auf Aktualisieren.</span></div>');
+    parts.push('<div class="notice">ⓘ <span>Die Parkplatzdaten aus OpenStreetMap ließen sich nicht laden – Parkmöglichkeiten ohne Echtzeitdaten fehlen. Prüfe die Verbindung und tippe auf Aktualisieren.</span></div>');
   }
   const liveSites = live(), staticSites = nonLive();
   if (!inRegion(p)) {
@@ -920,7 +926,7 @@ function renderDetail() {
   if (site.feeDescription) info.push(infoRow('Gebühren', site.feeDescription));
   else if (site.feeMixed) info.push(infoRow('Gebühren', 'teils kostenpflichtig (Parkschein/Parkuhr)'));
   else if (site.hasFee != null) info.push(infoRow('Gebühren', site.hasFee ? 'kostenpflichtig' : 'kostenlos'));
-  if (site.customersOnly) info.push(infoRow('Zufahrt', 'Laut OpenStreetMap nur für Kunden – Parkhäuser von Einkaufszentren stehen aber oft allen offen. Bitte Schild vor Ort beachten.'));
+  if (site.customersOnly) info.push(infoRow('Zufahrt', site.group === 'lot' ? 'Nur für Kunden während des Einkaufs – sonst drohen Vertragsstrafe oder Abschleppen.' : 'Laut OpenStreetMap nur für Kunden – Parkhäuser von Einkaufszentren stehen aber oft allen offen. Bitte Schild vor Ort beachten.'));
   if (site.maxStay) info.push(infoRow('Höchstparkdauer', formatStay(site.maxStay)));
   if (site.segments) info.push(infoRow('Umfang', `${site.segments} Abschnitt${site.segments > 1 ? 'e' : ''}${site.totalCapacity ? ` mit zusammen ca. ${formatNumber(site.totalCapacity)} Plätzen` : ''}`));
   if (site.rule) info.push(infoRow('Regeln (häufigste)', site.rule));
@@ -1045,7 +1051,7 @@ function render() {
 // ---------- Start ----------
 
 // Zwischenspeicher früherer Versionen aufräumen.
-try { Object.keys(localStorage).filter((k) => /^osm:v[1-4]:|^street:v1:|^city$/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch { /* egal */ }
+try { Object.keys(localStorage).filter((k) => /^osm:|^street:v1:|^city$/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch { /* egal */ }
 
 updateTopHeight();
 refresh();
