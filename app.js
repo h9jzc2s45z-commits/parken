@@ -161,30 +161,40 @@ $('#list-view').addEventListener('click', (e) => {
 
 // ---------- Karte ----------
 
-let map = null, markerLayer = null, meMarker = null, mapCity = null;
+let map = null, markers = [], meMarker = null, mapCity = null;
+
+// Kostenlose Vektorkarte von OpenFreeMap (ohne API-Schlüssel), folgt dem Hell-/Dunkelmodus.
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+const mapStyle = () => `https://tiles.openfreemap.org/styles/${darkQuery.matches ? 'dark' : 'liberty'}`;
+const lngLat = ([lat, lon]) => [lon, lat];
 
 function ensureMap() {
-  if (map || !window.L) return;
-  map = L.map('map', { zoomControl: false, attributionControl: true });
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, subdomains: 'abc',
-    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende',
-  }).addTo(map);
-  map.attributionControl.addAttribution('Parkdaten: MobiData BW (DL-DE/BY-2.0)');
-  L.control.zoom({ position: 'bottomright' }).addTo(map);
-  markerLayer = L.layerGroup().addTo(map);
+  if (map || !window.maplibregl) return;
+  map = new maplibregl.Map({
+    container: 'map', style: mapStyle(),
+    center: lngLat(state.city.center), zoom: state.city.zoom - 1,
+    attributionControl: false, pitchWithRotate: false, dragRotate: false,
+  });
+  map.touchZoomRotate.disableRotation();
+  map.addControl(new maplibregl.AttributionControl({
+    compact: false, customAttribution: 'Parkdaten: MobiData BW (DL-DE/BY-2.0)',
+  }), 'bottom-left');
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+  mapCity = state.city.id;
+  darkQuery.addEventListener?.('change', () => map.setStyle(mapStyle()));
 }
 
 function renderMap() {
   if (state.tab !== 'map') return;
   ensureMap();
   if (!map) return;
-  map.invalidateSize();
+  map.resize();
   if (mapCity !== state.city.id) {
-    map.setView(state.city.center, state.city.zoom);
+    map.jumpTo({ center: lngLat(state.city.center), zoom: state.city.zoom - 1 });
     mapCity = state.city.id;
   }
-  markerLayer.clearLayers();
+  markers.forEach((m) => m.remove());
+  markers = [];
   const sites = state.showStatic ? state.sites : live();
   for (const site of sites) {
     const est = site.isLive ? null : state.estimates.get(site.id);
@@ -192,23 +202,24 @@ function renderMap() {
     if (site.isClosed || est?.closed) { text = '×'; level = 'closed'; }
     else if (site.freeSpaces != null) text = formatNumber(site.freeSpaces);
     else if (est) { text = est.freeSpaces != null ? `~${formatNumber(est.freeSpaces)}` : `~${percent(est.occupancy)}`; level = est.level; }
-    const icon = L.divIcon({
-      className: '', iconSize: null,
-      html: `<span class="pin lvl-${level}${est ? ' est' : ''}" title="${esc(site.displayName)}">${esc(text)}</span>`,
-    });
-    L.marker([site.lat, site.lon], { icon, keyboard: true, title: site.displayName })
-      .on('click', () => openDetail(site.id))
-      .addTo(markerLayer);
+    const el = document.createElement('button');
+    el.className = 'pin-wrap';
+    el.setAttribute('aria-label', `${site.displayName}: ${text}`);
+    el.innerHTML = `<span class="pin lvl-${level}${est ? ' est' : ''}">${esc(text)}</span>`;
+    el.addEventListener('click', (e) => { e.stopPropagation(); openDetail(site.id); });
+    markers.push(new maplibregl.Marker({ element: el }).setLngLat([site.lon, site.lat]).addTo(map));
   }
   if (state.location) {
-    const icon = L.divIcon({ className: '', iconSize: null, html: '<span class="me"></span>' });
-    if (!meMarker) meMarker = L.marker([state.location.lat, state.location.lon], { icon, interactive: false }).addTo(map);
-    else meMarker.setLatLng([state.location.lat, state.location.lon]);
+    const pos = [state.location.lon, state.location.lat];
+    if (!meMarker) {
+      const el = document.createElement('span'); el.className = 'me';
+      meMarker = new maplibregl.Marker({ element: el }).setLngLat(pos).addTo(map);
+    } else meMarker.setLngLat(pos);
   }
 }
 
 $('#locate').addEventListener('click', () => {
-  requestLocation(() => { if (map && state.location) map.setView([state.location.lat, state.location.lon], 15); });
+  requestLocation(() => { if (map && state.location) map.flyTo({ center: [state.location.lon, state.location.lat], zoom: 15 }); });
 });
 
 // ---------- Standort ----------
@@ -304,7 +315,7 @@ $('#detail').addEventListener('click', (e) => {
     const site = state.sites.find((s) => s.id === openId);
     dlg.close();
     setTab('map');
-    if (site && map) map.setView([site.lat, site.lon], 17);
+    if (site && map) map.jumpTo({ center: [site.lon, site.lat], zoom: 17 });
   }
 });
 $('#detail').addEventListener('close', () => { openId = null; });
@@ -329,7 +340,7 @@ function updateTopHeight() {
 }
 
 document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
-window.addEventListener('resize', () => { updateTopHeight(); map?.invalidateSize(); });
+window.addEventListener('resize', () => { updateTopHeight(); map?.resize(); });
 
 const citySelect = $('#city');
 citySelect.innerHTML = Object.values(CITIES).map((c) => `<option value="${c.id}">${c.name}</option>`).join('');

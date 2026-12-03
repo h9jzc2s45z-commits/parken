@@ -20,10 +20,11 @@
   :root:not([data-theme="light"]) {
     --bg: #000000; --card: #1c1c1e; --text: #f2f2f7; --muted: #9a9aa2; --line: #2c2c30;
     --track: #2e2e33; --accent: #4b9bff; --low: #34c759; --medium: #ff9f0a; --high: #ff453a;
-    --unknown: #8e8e93; --est: #d08cf2; --est-bg: rgba(208, 140, 242, 0.14); --shadow: none;
+    --unknown: #8e8e93; --est: #d08cf2; --est-bg: rgba(208, 140, 242, 0.14); --shadow: none; --icon-filter: invert(1);
   }
 }
 :root[data-theme="dark"] {
+  --icon-filter: invert(1);
   --bg: #000000; --card: #1c1c1e; --text: #f2f2f7; --muted: #9a9aa2; --line: #2c2c30;
   --track: #2e2e33; --accent: #4b9bff; --low: #34c759; --medium: #ff9f0a; --high: #ff453a;
   --unknown: #8e8e93; --est: #d08cf2; --est-bg: rgba(208, 140, 242, 0.14); --shadow: none;
@@ -119,7 +120,7 @@ main { max-width: 720px; margin: 0 auto; }
 #map { position: absolute; inset: 0; background: var(--track); }
 .floating { position: absolute; right: 12px; top: 12px; z-index: 500; }
 .pin {
-  display: inline-block; transform: translate(-50%, -50%);
+  display: inline-block;
   min-width: 30px; padding: 4px 7px; border-radius: 999px; border: 2px solid #fff;
   color: #fff; font: 700 12px/1.2 -apple-system, BlinkMacSystemFont, sans-serif; text-align: center;
   font-variant-numeric: tabular-nums; box-shadow: 0 1px 4px rgba(0,0,0,.35); white-space: nowrap; cursor: pointer;
@@ -127,8 +128,7 @@ main { max-width: 720px; margin: 0 auto; }
 .pin.lvl-low { background: var(--low); } .pin.lvl-medium { background: var(--medium); }
 .pin.lvl-high { background: var(--high); } .pin.lvl-closed, .pin.lvl-unknown { background: var(--unknown); }
 .pin.est { opacity: 0.75; border-style: dashed; }
-.leaflet-div-icon { background: none; border: 0; }
-.me { width: 16px; height: 16px; border-radius: 50%; background: #0a84ff; border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(10,132,255,.25); transform: translate(-50%, -50%); }
+.me { width: 16px; height: 16px; border-radius: 50%; background: #0a84ff; border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(10,132,255,.25); }
 
 /* ---------- Tabbar ---------- */
 .tabbar {
@@ -190,3 +190,12 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
 .info-row .k { font-size: 12px; color: var(--muted); }
 .info-row .v { font-size: 15px; white-space: pre-line; overflow-wrap: anywhere; }
 .info a { color: var(--accent); }
+
+/* MapLibre-Bedienelemente im App-Stil */
+.pin-wrap { border: 0; padding: 0; background: none; cursor: pointer; }
+.maplibregl-ctrl-group { border-radius: 12px !important; overflow: hidden; box-shadow: 0 1px 6px rgba(0,0,0,.18) !important; background: var(--card) !important; }
+.maplibregl-ctrl-group button { width: 38px !important; height: 38px !important; }
+[class*=maplibregl-ctrl] .maplibregl-ctrl-icon { filter: var(--icon-filter, none); }
+.maplibregl-ctrl-group button + button { border-top-color: var(--line) !important; }
+.maplibregl-ctrl-attrib { background: color-mix(in srgb, var(--card) 80%, transparent) !important; color: var(--muted); font-size: 10px; border-radius: 0 8px 0 0; }
+.maplibregl-ctrl-attrib a { color: var(--accent) !important; }
