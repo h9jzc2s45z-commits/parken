@@ -93,7 +93,7 @@ function isOpen(raw, date) {
 const CATEGORY = {
   shopping: 'Innenstadt / Einkaufen', district: 'Stadtteilzentrum', office: 'Büro / Gewerbe',
   hospital: 'Klinik', station: 'Bahnhof', university: 'Hochschule',
-  parkAndRide: 'Park & Ride', longTerm: 'Dauerparker',
+  parkAndRide: 'Park & Ride', longTerm: 'Dauerparker', residential: 'Wohngebiet (Straßenrand)',
 };
 
 /** Radius der Innenstadt je nach Ortsgröße. */
@@ -110,6 +110,7 @@ function categoryOf(site) {
   const town = site.town, inner = innerRadius(town), dist = town?.d ?? 0;
   if (site.isParkAndRide || has('p+r', 'park and ride', 'park & ride', 'kombiticket')) return 'parkAndRide';
   if ((site.feeDescription || '').startsWith('Monat')) return 'longTerm';
+  if (site.group === 'street') return dist < inner && site.residentShare < 0.5 ? 'shopping' : 'residential';
   if (has('hospital', 'klinik', 'krankenhaus')) return 'hospital';
   if (has('bahnhof', 'hbf')) return 'station';
   if (has('campus', 'universität', 'hochschule', 'akademie')) return 'university';
@@ -162,6 +163,12 @@ const PROFILES = {
     [.08, .08, .08, .08, .08, .08, .08, .10, .14, .18, .22, .24, .24, .22, .20, .20, .18, .16, .14, .12, .10, .09, .08, .08],
   ],
   longTerm: [flat(0.85), flat(0.75), flat(0.75)],
+  // Straßenrand in Wohngebieten: abends und nachts voll (Anwohner), tagsüber etwas Luft.
+  residential: [
+    [.84, .85, .85, .85, .85, .84, .80, .70, .60, .56, .55, .55, .56, .56, .57, .60, .66, .74, .80, .83, .84, .85, .85, .85],
+    [.84, .85, .85, .85, .85, .85, .84, .80, .74, .68, .65, .64, .64, .64, .65, .67, .70, .74, .78, .81, .83, .84, .84, .84],
+    [.85, .86, .86, .86, .86, .86, .86, .85, .82, .78, .74, .72, .72, .72, .73, .74, .76, .79, .82, .84, .85, .85, .85, .85],
+  ],
 };
 
 function profileValue(category, dayType, hour, minute) {
@@ -245,6 +252,15 @@ function baseline(site, date) {
   let value = profileValue(category, dayType, t.hour, t.minute);
   factors.push(`Typische Belegung für „${CATEGORY[category]}“ am ${dayLabel} um ${t.hour} Uhr: ca. ${percent(value)}.`);
   const retail = category === 'shopping' || category === 'district';
+  if (site.group === 'street') {
+    if (category === 'shopping' && t.hour >= 8 && t.hour < 20) add(0.08, 'Straßenrand im Zentrum – meist zuerst belegt, Parkhäuser sind oft freier');
+    else if (category === 'shopping') {
+      const night = 0.8 * profileValue('residential', dayType, t.hour, t.minute);
+      if (night > value) { factors.push(`Abends und nachts parken auch Anwohner am Straßenrand: ca. ${percent(night)}.`); value = night; }
+    }
+    if (site.residentShare >= 0.3) add(0.06 * site.residentShare, `${Math.round(site.residentShare * 100)} % der Abschnitte (auch) für Bewohner – weniger Plätze für Besucher`);
+    if (site.maxStay) factors.push('Höchstparkdauer begrenzt – Plätze werden häufiger frei.');
+  }
 
   // Lage: Entfernung zum Ortszentrum und Ortsgröße.
   const town = site.town;
@@ -407,7 +423,7 @@ function estimate(site, date, all, liveAnomalies) {
   }
 
   if (site.capacityEstimated && cap) factors.push(`Kapazität unbekannt – aus Grundfläche und Etagen geschätzt: ca. ${cap} Plätze.`);
-  else if (cap && cap < 100) factors.push(`Kleine Anlage (${cap} Plätze) – schon wenige Autos ändern die Belegung stark.`);
+  else if (cap && cap < 100 && site.group !== 'street') factors.push(`Kleine Anlage (${cap} Plätze) – schon wenige Autos ändern die Belegung stark.`);
   if (!site.ctx) factors.push('Keine Umgebungsdaten aus OpenStreetMap verfügbar.');
 
   return makeEstimate(clamp(value, 0.03, 0.97), cap, false, confidence, factors);

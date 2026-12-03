@@ -267,3 +267,4 @@ dialog.search-sheet {
   box-shadow: 0 1px 4px rgba(0,0,0,.3);
 }
 .dest-pin { width: 16px; height: 16px; border-radius: 50%; background: #e5322d; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+.btn.plain.more { display: block; margin: 8px auto 0; text-align: center; }

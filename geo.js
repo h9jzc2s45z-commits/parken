@@ -23,6 +23,40 @@ export function polygonArea(points) {
   return Math.abs(sum) / 2;
 }
 
+/** Räumlicher Index (Raster), um Nachbarn schnell zu finden statt alle Paare zu vergleichen. */
+export function gridIndex(points, cellMeters = 250) {
+  const cy = cellMeters / 111000;
+  const cells = new Map();
+  let cx = null;
+  const cellOf = (p) => {
+    cx ??= cellMeters / (111000 * Math.cos(p.lat * Math.PI / 180));
+    return [Math.floor(p.lat / cy), Math.floor(p.lon / cx)];
+  };
+  const add = (p) => {
+    const [a, b] = cellOf(p);
+    const k = `${a}:${b}`;
+    if (!cells.has(k)) cells.set(k, []);
+    cells.get(k).push(p);
+  };
+  points.forEach(add);
+  return {
+    add,
+    /** Alle Punkte im Umkreis von r Metern um p. */
+    near(p, r) {
+      if (!cells.size && cx == null) return [];
+      const [a, b] = cellOf(p);
+      const n = Math.ceil(r / cellMeters);
+      const out = [];
+      for (let i = a - n; i <= a + n; i++) {
+        for (let j = b - n; j <= b + n; j++) {
+          for (const q of cells.get(`${i}:${j}`) || []) if (distanceMeters(p, q) <= r) out.push(q);
+        }
+      }
+      return out;
+    },
+  };
+}
+
 /** Kleiner Zwischenspeicher in localStorage mit Ablaufzeit und Obergrenze je Präfix. */
 export const cache = {
   get(key, maxAgeMs) {
@@ -34,14 +68,23 @@ export const cache = {
     } catch { return null; }
   },
   set(key, value, prefix, maxEntries = 8) {
+    const aged = () => Object.keys(localStorage).filter((k) => k !== key && /^(osm|street|ferien):/.test(k))
+      .map((k) => { try { return [k, JSON.parse(localStorage.getItem(k)).t, k.startsWith(prefix)]; } catch { return [k, 0, true]; } })
+      .sort((a, b) => a[1] - b[1]);
     try {
       if (prefix) {
-        const keys = Object.keys(localStorage).filter((k) => k.startsWith(prefix) && k !== key);
-        const aged = keys.map((k) => { try { return [k, JSON.parse(localStorage.getItem(k)).t]; } catch { return [k, 0]; } })
-          .sort((a, b) => a[1] - b[1]);
-        while (aged.length >= maxEntries) localStorage.removeItem(aged.shift()[0]);
+        const own = aged().filter((x) => x[2]);
+        while (own.length >= maxEntries) localStorage.removeItem(own.shift()[0]);
       }
-      localStorage.setItem(key, JSON.stringify({ t: Date.now(), v: value }));
-    } catch { /* voll oder blockiert: ohne Zwischenspeicher weiter */ }
+      const text = JSON.stringify({ t: Date.now(), v: value });
+      // Speicher voll: älteste zwischengespeicherte Orte löschen und erneut versuchen.
+      for (let i = 0; i < 10; i++) {
+        try { localStorage.setItem(key, text); return; } catch {
+          const oldest = aged()[0];
+          if (!oldest) return;
+          localStorage.removeItem(oldest[0]);
+        }
+      }
+    } catch { /* blockiert: ohne Zwischenspeicher weiter */ }
   },
 };

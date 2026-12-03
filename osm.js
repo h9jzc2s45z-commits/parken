@@ -1,6 +1,6 @@
-// Parkhäuser und Umgebung aus OpenStreetMap (Overpass API), aufbereitet und zwischengespeichert.
+// Parkhäuser, Parkplätze und Umgebung aus OpenStreetMap (Overpass API), aufbereitet und zwischengespeichert.
 
-import { cache, distanceMeters, polygonArea } from './geo.js';
+import { cache, distanceMeters, polygonArea, gridIndex } from './geo.js';
 
 const ENDPOINTS = [
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
@@ -13,30 +13,34 @@ const CACHE_DAYS = 7;
 
 function buildQuery(lat, lon, r) {
   const c = `${lat.toFixed(5)},${lon.toFixed(5)}`;
+  const env = r + 500; // Umgebung etwas weiter als das Suchgebiet, damit auch Randlagen Nachbarn haben
   const sep = (name) => `make sep name="${name}"; out;`;
-  return `[out:json][timeout:60];
-nwr["amenity"="parking"]["parking"~"^(multi-storey|underground|rooftop)$"](around:${r},${c})->.p;
-.p out geom qt;
+  return `[out:json][timeout:90];
+nwr["amenity"="parking"]["parking"~"^(multi-storey|underground|rooftop)$"](around:${r},${c});
+out geom qt;
+${sep('lots')}
+nwr["amenity"="parking"]["parking"!~"^(multi-storey|underground|rooftop)$"](around:${r},${c});
+out bb qt;
 ${sep('places')}
 node["place"~"^(city|town|village)$"](around:${Math.max(r + 8000, 15000)},${c});
 out qt;
 ${sep('shops')}
-node["shop"](around.p:400);
+node["shop"](around:${env},${c});
 out skel qt;
 ${sep('food')}
-node["amenity"~"^(restaurant|cafe|bar|pub|fast_food|biergarten|ice_cream)$"](around.p:400);
+node["amenity"~"^(restaurant|cafe|bar|pub|fast_food|biergarten|ice_cream)$"](around:${env},${c});
 out skel qt;
 ${sep('poi')}
 (
-  nwr["shop"~"^(mall|department_store)$"](around.p:500);
-  nwr["railway"="station"](around.p:500);
-  nwr["amenity"~"^(hospital|university|college|theatre|cinema|arts_centre|townhall|marketplace|exhibition_centre|conference_centre|events_venue)$"](around.p:500);
-  nwr["leisure"="stadium"](around.p:1000);
-  nwr["tourism"~"^(attraction|museum|zoo|theme_park)$"](around.p:500);
+  nwr["shop"~"^(mall|department_store)$"](around:${env},${c});
+  nwr["railway"="station"](around:${env},${c});
+  nwr["amenity"~"^(hospital|university|college|theatre|cinema|arts_centre|townhall|marketplace|exhibition_centre|conference_centre|events_venue)$"](around:${env},${c});
+  nwr["leisure"="stadium"](around:${r + 1000},${c});
+  nwr["tourism"~"^(attraction|museum|zoo|theme_park)$"](around:${env},${c});
 );
 out center qt;
 ${sep('construction')}
-way["highway"="construction"](around.p:250);
+way["highway"="construction"](around:${r + 250},${c});
 out center qt;`;
 }
 
@@ -107,11 +111,18 @@ const centerOf = (e) => {
   return null;
 };
 
-/** Kapazität aus Grundfläche × Etagen (ca. 27 m² je Stellplatz inkl. Fahrgassen und Rampen). */
-function estimateCapacity(e, t) {
-  if (e.type !== 'way' || !e.geometry) return null;
-  const area = polygonArea(e.geometry.filter(Boolean));
-  if (area < 300) return null;
+const BAD_ACCESS = ['private', 'customers', 'no', 'permissive_customers', 'delivery', 'employees', 'residents', 'permit', 'agricultural', 'forestry'];
+
+/** Kapazität aus Grundfläche × Etagen (ca. 27 m² je Stellplatz im Parkhaus, 25 m² auf Parkplätzen). */
+function estimateCapacity(e, t, garage) {
+  let area = 0;
+  if (e.type === 'way' && e.geometry) area = polygonArea(e.geometry.filter(Boolean));
+  else if (e.bounds) { // nur Umriss bekannt: Rechteck × 0,7
+    const b = e.bounds, kx = 111320 * Math.cos(b.minlat * Math.PI / 180);
+    area = 0.7 * Math.abs(b.maxlon - b.minlon) * kx * Math.abs(b.maxlat - b.minlat) * 110540;
+  }
+  if (area < (garage ? 300 : 120)) return null;
+  if (!garage) return Math.max(Math.round(area / 25 / 5) * 5, 5);
   const levelsTag = parseInt(t['parking:levels'] || t['building:levels'] || t.levels, 10);
   const levels = Number.isFinite(levelsTag) && levelsTag > 0 && levelsTag < 20 ? levelsTag
     : t.parking === 'multi-storey' ? 3 : 1;
@@ -119,91 +130,111 @@ function estimateCapacity(e, t) {
   return Math.max(Math.round(raw / 10) * 10, 10);
 }
 
-function parkToRaw(e) {
+function parkToRaw(e, garage) {
   const t = e.tags || {};
-  if (['private', 'customers', 'no', 'permissive_customers', 'delivery'].includes(t.access)) return null;
-  if (t.disused || t['disused:amenity'] || t.abandoned) return null;
+  if (BAD_ACCESS.includes(t.access) || BAD_ACCESS.includes(t['access:motor_vehicle'])) return null;
+  if (t.disused || t['disused:amenity'] || t.abandoned || t.construction) return null;
   const c = centerOf(e);
   if (!c) return null;
   const underground = t.parking === 'underground';
-  // Unbenannte Anlagen ohne Hinweis auf öffentliche Nutzung sind meist privat (Wohnhäuser, Firmen).
-  const publicHint = ['yes', 'public', 'permissive'].includes(t.access) || t.fee || t.operator || t.charge || t.opening_hours;
-  const kind = underground ? 'Tiefgarage' : 'Parkhaus';
-  const name = t.name ? (t.name.toLowerCase().includes(kind.toLowerCase()) ? t.name : `${kind} ${t.name}`)
-    : t.operator ? `${kind} ${t.operator}` : `${kind} (ohne Namen in OSM)`;
-  const street = [t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' ');
+  const street = ['street_side', 'lane', 'layby', 'on_kerb', 'half_on_kerb'].includes(t.parking);
+  // Unbenannte Anlagen ohne Hinweis auf öffentliche Nutzung sind oft privat (Wohnhäuser, Firmen).
+  const publicHint = ['yes', 'public', 'permissive', 'destination'].includes(t.access) || t.fee || t.operator || t.charge || t.opening_hours || t.park_ride;
+  const kind = underground ? 'Tiefgarage' : garage ? 'Parkhaus' : street ? 'Parkstreifen' : t.park_ride && t.park_ride !== 'no' ? 'P+R-Parkplatz' : 'Parkplatz';
+  const name = t.name ? (/park|garage|p\s*\+\s*r/i.test(t.name) ? t.name : `${kind} ${t.name}`)
+    : t.operator ? `${kind} ${t.operator}` : null;
+  const streetAddr = [t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' ');
   const town = [t['addr:postcode'], t['addr:city']].filter(Boolean).join(' ');
   const height = t.maxheight ? parseFloat(t.maxheight.replace(',', '.')) : NaN;
   const capTag = parseInt(t.capacity, 10);
-  const capEstimate = Number.isFinite(capTag) && capTag > 0 ? null : estimateCapacity(e, t);
-  if (!t.name && !publicHint && (underground || ((capTag || capEstimate || 0) < 60))) return null;
+  const capEstimate = Number.isFinite(capTag) && capTag > 0 ? null : estimateCapacity(e, t, garage);
+  const cap = Number.isFinite(capTag) && capTag > 0 ? capTag : capEstimate;
+  if (garage) {
+    if (!t.name && !publicHint && (underground || ((cap || 0) < 60))) return null;
+  } else {
+    // Parkplätze: kleine und unbekannte Flächen ohne Namen weglassen (meist Hof- oder Garagenstellplätze).
+    if (!t.name && !publicHint && (cap || 0) < 12) return null;
+    if ((cap || 0) < 3 && !t.name) return null;
+  }
   return {
     id: `osm:${e.type}/${e.id}`, source: 'osm',
-    name, address: street ? (town ? `${street}, ${town}` : street) : null,
-    type: underground ? 'UNDERGROUND' : 'CAR_PARK',
+    name: name || kind, unnamed: !name, address: streetAddr ? (town ? `${streetAddr}, ${town}` : streetAddr) : null,
+    type: underground ? 'UNDERGROUND' : garage ? 'CAR_PARK' : street ? 'ON_STREET' : 'OFF_STREET_PARKING_GROUND',
     lat: c.lat, lon: c.lon,
-    capacity: Number.isFinite(capTag) && capTag > 0 ? capTag : capEstimate,
+    capacity: cap,
     capacity_estimated: capEstimate != null,
     has_realtime_data: false,
     fee_description: t.charge || null,
     max_height: Number.isFinite(height) ? Math.round(height * 100) : null,
+    max_stay: t.maxstay || null,
     opening_hours: t.opening_hours || null,
     public_url: t.website || t['contact:website'] || null,
     operator_name: t.operator || null,
-    has_fee: t.fee ? t.fee === 'yes' : null,
-    park_and_ride: t.park_ride && t.park_ride !== 'no',
+    has_fee: t.fee ? t.fee !== 'no' : null,
+    park_and_ride: !!t.park_ride && t.park_ride !== 'no',
     osm_url: `https://www.openstreetmap.org/${e.type}/${e.id}`,
   };
 }
 
-/** Bereitet die Overpass-Antwort kompakt auf: Parkhäuser samt Umgebungsmerkmalen, Orte. */
+const round5 = (v) => Math.round(v * 1e5);
+
+/** Umgebungsmerkmale für einen Punkt (Geschäfte, Gastronomie, Ziele, Baustellen). */
+const indexes = new WeakMap();
+export function contextFor(p, osm) {
+  if (!osm?.env) return null;
+  let ix = indexes.get(osm);
+  if (!ix) {
+    const pts = (list) => gridIndex(list.map(([a, b]) => ({ lat: a / 1e5, lon: b / 1e5 })), 200);
+    ix = { shops: pts(osm.env.shops), food: pts(osm.env.food), pois: gridIndex(osm.env.pois, 250), construction: gridIndex(osm.env.construction, 250) };
+    indexes.set(osm, ix);
+  }
+  const seen = new Set();
+  return {
+    shops: ix.shops.near(p, 400).length,
+    food: ix.food.near(p, 400).length,
+    pois: ix.pois.near(p, 1000).map((x) => ({ k: x.k, label: x.label, n: x.n, d: Math.round(distanceMeters(p, x)) }))
+      .filter((x) => x.d <= (x.k === 'stadium' ? 1000 : x.k === 'hospital' || x.k === 'university' ? 700 : 600))
+      .sort((a, b) => a.d - b.d)
+      .filter((x) => { const k = `${x.k}:${x.n}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 12),
+    construction: ix.construction.near(p, 250).map((x) => ({ n: x.n, d: Math.round(distanceMeters(p, x)) }))
+      .sort((a, b) => a.d - b.d).slice(0, 3),
+  };
+}
+
+/** Bereitet die Overpass-Antwort kompakt auf: Parkmöglichkeiten, Orte und Umgebung (für die Schätzung). */
 function process(json) {
   let section = 'parking';
   const parks = [], places = [], shops = [], food = [], pois = [], construction = [];
   for (const e of json.elements || []) {
     if (e.type === 'sep') { section = e.tags?.name; continue; }
-    if (section === 'parking') { const r = parkToRaw(e); if (r) parks.push(r); }
+    if (section === 'parking' || section === 'lots') { const r = parkToRaw(e, section === 'parking'); if (r) parks.push(r); }
     else if (section === 'places') {
       const pop = parseInt(String(e.tags?.population || '').replace(/[.\s]/g, ''), 10);
-      if (e.tags?.name) places.push({ name: e.tags.name, kind: e.tags.place, lat: e.lat, lon: e.lon, pop: Number.isFinite(pop) ? pop : null });
-    } else if (section === 'shops') shops.push({ lat: e.lat, lon: e.lon });
-    else if (section === 'food') food.push({ lat: e.lat, lon: e.lon });
+      if (e.tags?.name && e.lat != null) places.push({ name: e.tags.name, kind: e.tags.place, lat: e.lat, lon: e.lon, pop: Number.isFinite(pop) ? pop : null });
+    } else if (section === 'shops') shops.push([round5(e.lat), round5(e.lon)]);
+    else if (section === 'food') food.push([round5(e.lat), round5(e.lon)]);
     else if (section === 'poi') {
       const kind = POI_KIND(e.tags || {}), c = centerOf(e);
-      if (kind && c) pois.push({ k: kind[0], label: kind[1], n: e.tags.name || null, ...c });
+      if (kind && c) pois.push({ k: kind[0], label: kind[1], n: e.tags.name || null, lat: +c.lat.toFixed(5), lon: +c.lon.toFixed(5) });
     } else if (section === 'construction') {
       const c = centerOf(e);
-      if (c) construction.push({ n: e.tags?.name || null, ...c });
+      if (c) construction.push({ n: e.tags?.name || null, lat: +c.lat.toFixed(5), lon: +c.lon.toFixed(5) });
     }
   }
-  const count = (list, p, r) => list.reduce((n, x) => n + (distanceMeters(p, x) <= r ? 1 : 0), 0);
-  for (const p of parks) {
-    const nearPois = pois.map((x) => ({ k: x.k, label: x.label, n: x.n, d: Math.round(distanceMeters(p, x)) }))
-      .filter((x) => x.d <= (x.k === 'stadium' ? 1000 : x.k === 'hospital' || x.k === 'university' ? 700 : 600))
-      .sort((a, b) => a.d - b.d);
-    const seen = new Set();
-    p.ctx = {
-      shops: count(shops, p, 400),
-      food: count(food, p, 400),
-      pois: nearPois.filter((x) => { const k = `${x.k}:${x.n}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 12),
-      construction: construction.map((x) => ({ n: x.n, d: Math.round(distanceMeters(p, x)) }))
-        .filter((x) => x.d <= 250).sort((a, b) => a.d - b.d).slice(0, 3),
-    };
-  }
-  return { parks, places };
+  return { parks, places, env: { shops, food, pois, construction } };
 }
 
-/** Parkhäuser + Umgebung um einen Ort; 7 Tage zwischengespeichert. */
+/** Parkhäuser, Parkplätze + Umgebung um einen Ort; 7 Tage zwischengespeichert. */
 export async function loadOSM(place) {
-  const key = `osm:v3:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`;
+  const key = `osm:v4:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`;
   const cached = cache.get(key, CACHE_DAYS * 86400000);
   if (cached) return cached;
   const json = await fetchOverpass(buildQuery(place.lat, place.lon, place.radius));
   const result = process(json);
-  cache.set(key, result, 'osm:', 6);
+  cache.set(key, result, 'osm:', 4);
   return result;
 }
 
 export function cachedOSM(place) {
-  return cache.get(`osm:v3:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`, CACHE_DAYS * 86400000);
+  return cache.get(`osm:v4:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`, CACHE_DAYS * 86400000);
 }

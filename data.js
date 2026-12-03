@@ -1,9 +1,9 @@
 // Datenquellen und Datenmodell.
-// Echtzeit: MobiData BW (Baden-Württemberg), Freie und Hansestadt Hamburg, ParkenDD (einige Städte).
-// Ergänzend: Parkhäuser aus OpenStreetMap (ohne Belegung → Schätzung).
+// Vorerst nur Baden-Württemberg: MobiData BW (Parkhäuser, Parkplätze, Straßenparken) + OpenStreetMap.
+// Hamburg und ParkenDD bleiben für eine spätere Ausweitung im Code, sind aber abgeschaltet.
 
-import { clamp, distanceMeters } from './geo.js';
-import { loadOSM, cachedOSM } from './osm.js';
+import { clamp, distanceMeters, gridIndex, cache } from './geo.js';
+import { loadOSM, cachedOSM, contextFor } from './osm.js';
 
 export { clamp, distanceMeters };
 
@@ -16,11 +16,22 @@ export const SOURCES = {
   mobidata: 'Echtzeit: MobiData BW – Datenlizenz Deutschland – Namensnennung 2.0',
   hamburg: 'Echtzeit Hamburg: Freie und Hansestadt Hamburg (LGV) – Datenlizenz Deutschland – Namensnennung 2.0',
   parkendd: 'Echtzeit: ParkenDD (OK Lab Dresden) mit Daten der jeweiligen Städte',
-  osm: 'Parkhäuser und Umgebung: © OpenStreetMap-Mitwirkende (ODbL)',
+  osm: 'Parkhäuser, Parkplätze und Umgebung: © OpenStreetMap-Mitwirkende (ODbL)',
 };
 export const SOURCE_LABEL = {
   mobidata: 'MobiData BW', hamburg: 'Freie und Hansestadt Hamburg', parkendd: 'ParkenDD', osm: 'OpenStreetMap',
 };
+
+/** Abgedecktes Gebiet. Für ganz Deutschland: OTHER_REGIONS = true und Suche/Hinweise in app.js anpassen. */
+export const REGION = { name: 'Baden-Württemberg', code: '08', bbox: [7.5, 47.5, 10.5, 49.8] };
+const OTHER_REGIONS = false;
+
+/** Liegt ein Ort (laut Bundesland bzw. Koordinaten) in Baden-Württemberg? */
+export function inRegion(p) {
+  if (p?.state) return p.state === REGION.name;
+  const [w, s, e, n] = REGION.bbox;
+  return p?.lat > s && p?.lat < n && p?.lon > w && p?.lon < e;
+}
 
 export const DEFAULT_PLACE = {
   name: 'Stuttgart', label: 'Baden-Württemberg', state: 'Baden-Württemberg',
@@ -39,19 +50,115 @@ async function getJSON(url, timeoutMs = 20000) {
   } finally { clearTimeout(t); }
 }
 
-const MOBIDATA_TYPES = new Set(['CAR_PARK', 'UNDERGROUND']);
-
-async function fromMobiData(place) {
+/** Alle Seiten einer MobiData-Abfrage (je 1000 Einträge, über next_path). */
+async function mobiPages(params, maxPages) {
   const url = new URL(MOBIDATA);
-  url.search = new URLSearchParams({
-    purpose: 'CAR', limit: '1000', lat: String(place.lat), lon: String(place.lon), radius: String(place.radius),
-  });
-  const json = await getJSON(url);
-  return (json.items || []).filter((s) => s.lat && s.lon).filter((s) => {
-    const pr = Array.isArray(s.park_and_ride_type) && s.park_and_ride_type.some((x) => x !== 'NO');
-    return MOBIDATA_TYPES.has(s.type) || (s.type === 'OFF_STREET_PARKING_GROUND' && (s.has_realtime_data || pr));
-  }).map((s) => ({ ...s, id: `mb:${s.id}`, source: 'mobidata', sub: s.source_id, lat: +s.lat, lon: +s.lon }));
+  url.search = new URLSearchParams({ purpose: 'CAR', limit: '1000', ...params });
+  const items = [];
+  for (let page = 0; page < maxPages; page++) {
+    const json = await getJSON(url);
+    items.push(...(json.items || []));
+    if (!json.next_id || !(json.items || []).length) break;
+    url.searchParams.set('start', String(json.next_id));
+  }
+  return items;
 }
+
+const ONLY_FOR = new Set(['RESIDENT', 'DISABLED', 'CHARGING', 'CARSHARING', 'TAXI', 'DELIVERY', 'TRUCK', 'BUS']);
+
+/** Für normale Autofahrer nutzbar? Lkw-Parkplätze, reine Bewohner-, Behinderten-, Lade- und Carsharing-Plätze sowie Orte außerhalb BW fallen weg. */
+function usable(s) {
+  if (!s.lat || !s.lon) return false;
+  if (s.official_region_code && !s.official_region_code.startsWith(REGION.code)) return false;
+  if (!s.official_region_code && !inRegion({ lat: +s.lat, lon: +s.lon })) return false;
+  const types = (s.restrictions || []).map((r) => r.type).filter(Boolean);
+  if (types.includes('TRUCK') || types.includes('BUS')) return false;
+  if (types.length && types.every((t) => ONLY_FOR.has(t)) && !/öffentlichkeit|parkschein/i.test(s.name || '')) return false;
+  return true;
+}
+
+const mobiRaw = (s) => ({ ...s, id: `mb:${s.id}`, source: 'mobidata', sub: s.source_id, lat: +s.lat, lon: +s.lon });
+
+/** Parkhäuser, Tiefgaragen und Parkplätze (mit Echtzeitdaten, wo vorhanden). */
+async function fromMobiData(place) {
+  const geo = { lat: String(place.lat), lon: String(place.lon), radius: String(place.radius) };
+  const lists = await Promise.all(['CAR_PARK', 'UNDERGROUND', 'OFF_STREET_PARKING_GROUND', 'OTHER']
+    .map((type) => mobiPages({ ...geo, type }, 5)));
+  return lists.flat().filter(usable).map(mobiRaw);
+}
+
+// ---------- Straßenparken (MobiData, abschnittsweise → je Straße zusammengefasst) ----------
+
+const STREET_DAYS = 1;
+const GENERIC_STREET = /^(straßen-?parkplatz|straßenparkplatz|parkplatz|parkstreifen|parken|bewohner-parkplatz.*)$/i;
+const streetKey = (place) => `street:v1:${place.lat.toFixed(3)},${place.lon.toFixed(3)},${place.radius}`;
+
+/** Häufigster Wert einer Liste. */
+function mode(values) {
+  const n = new Map();
+  for (const v of values) if (v) n.set(v, (n.get(v) || 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+
+const cleanRule = (s) => s ? s.replace(/_/g, ' ').replace(/\s+-\s+/g, ' · ').replace(/\s{2,}/g, ' ').trim() : null;
+
+/** Abschnitte derselben Straße (bzw. ohne Straßennamen: im 200-m-Raster) zu einer Parkmöglichkeit bündeln. */
+function aggregateStreets(items) {
+  const groups = new Map();
+  const cell = 200 / 111000;
+  for (const s of items) {
+    const name = (s.name || '').trim();
+    const street = name && !GENERIC_STREET.test(name) ? name.replace(/,\s*\d{5}.*$/, '') : null;
+    const base = street ? `${s.source_id}|${street.toLowerCase()}` : `${s.source_id}|#${Math.floor(s.lat / cell)}:${Math.floor(s.lon / (cell * 1.5))}`;
+    // Lange Straßen in Stücke von max. ca. 600 m teilen.
+    let list = groups.get(base);
+    if (!list) groups.set(base, list = []);
+    let g = list.find((x) => distanceMeters(x.first, s) < 600);
+    if (!g) list.push(g = { first: s, street, items: [] });
+    g.items.push(s);
+  }
+  const out = [];
+  for (const list of groups.values()) {
+    for (const g of list) {
+      const xs = g.items;
+      const lat = xs.reduce((a, x) => a + x.lat, 0) / xs.length, lon = xs.reduce((a, x) => a + x.lon, 0) / xs.length;
+      // Navigationsziel: der Abschnitt, der der Mitte am nächsten liegt (liegt sicher auf der Straße).
+      const rep = xs.reduce((best, x) => (distanceMeters(x, { lat, lon }) < distanceMeters(best, { lat, lon }) ? x : best), xs[0]);
+      const cap = xs.reduce((a, x) => a + (x.capacity > 0 ? x.capacity : 0), 0);
+      const fees = xs.map((x) => x.has_fee).filter((v) => v != null);
+      const residents = xs.filter((x) => /bewohner|anwohner|resident/i.test(`${x.name} ${x.description || ''}`)).length;
+      const stays = xs.map((x) => x.max_stay || (x.restrictions || []).find((r) => r.max_stay)?.max_stay).filter(Boolean);
+      const town = rep.address?.split(',').slice(1).join(',').trim() || null;
+      out.push({
+        id: `mbs:${rep.id}`, source: 'mobidata', sub: rep.source_id, type: 'ON_STREET',
+        name: g.street || 'Straßenparkplätze', street: g.street,
+        address: g.street ? [g.street, town].filter(Boolean).join(', ') : null,
+        lat: +rep.lat, lon: +rep.lon,
+        capacity: cap || null, segments: xs.length,
+        has_fee: fees.length ? fees.filter(Boolean).length >= fees.length / 2 : null,
+        fee_mixed: fees.length > 0 && fees.some(Boolean) && !fees.every(Boolean),
+        resident_share: residents / xs.length,
+        max_stay: mode(stays),
+        rule: cleanRule(mode(xs.map((x) => x.description))),
+        has_realtime_data: false,
+      });
+    }
+  }
+  return out;
+}
+
+/** Straßenparken rund um einen Ort; einmal am Tag geladen (kann einige Tausend Abschnitte umfassen). */
+export async function loadStreets(place) {
+  const key = streetKey(place);
+  const cached = cache.get(key, STREET_DAYS * 86400000);
+  if (cached) return cached;
+  const items = await mobiPages({ lat: String(place.lat), lon: String(place.lon), radius: String(place.radius), type: 'ON_STREET' }, 15);
+  const result = aggregateStreets(items.filter(usable).map((s) => ({ ...s, lat: +s.lat, lon: +s.lon })));
+  cache.set(key, result, 'street:', 3);
+  return result;
+}
+
+export const cachedStreets = (place) => cache.get(streetKey(place), STREET_DAYS * 86400000);
 
 const inHamburg = (p) => p.lat > 53.35 && p.lat < 53.78 && p.lon > 9.65 && p.lon < 10.4;
 
@@ -125,7 +232,11 @@ async function fromParkenDD(place) {
 
 /** Alle Echtzeitquellen parallel; einzelne Ausfälle werden gemeldet, aber nicht als Gesamtfehler. */
 export async function loadRealtime(place) {
-  const results = await Promise.allSettled([fromMobiData(place), fromHamburg(place), fromParkenDD(place)]);
+  const results = await Promise.allSettled([
+    fromMobiData(place),
+    OTHER_REGIONS ? fromHamburg(place) : [],
+    OTHER_REGIONS ? fromParkenDD(place) : [],
+  ]);
   const raws = [], failed = [];
   results.forEach((r, i) => {
     if (r.status === 'fulfilled') raws.push(...r.value);
@@ -161,26 +272,40 @@ function isSame(a, b) {
   return false;
 }
 
-/** Echtzeit + OSM zu einer Liste; OSM-Umgebungsdaten werden an passende Echtzeit-Einträge gehängt. */
-export function combine(place, realtimeRaws, osm, now = new Date()) {
+/** Echtzeit + Straßenparken + OSM zu einer Liste; OSM-Daten ergänzen passende MobiData-Einträge. */
+export function combine(place, realtimeRaws, osm, streets = [], now = new Date()) {
   const raws = realtimeRaws.map((r) => ({ ...r }));
+  const index = gridIndex(raws, 250);
+  for (const st of streets || []) {
+    const r = { ...st };
+    raws.push(r); index.add(r);
+  }
   for (const o of osm?.parks || []) {
-    const match = raws.find((r) => r.source !== 'osm' && isSame(r, o));
+    const near = index.near(o, 250);
+    const match = near.find((r) => r.source !== 'osm' && sameKind(r, o) && isSame(r, o));
     if (match) {
-      match.ctx = o.ctx;
       if (!(match.capacity > 0) && o.capacity) { match.capacity = o.capacity; match.capacity_estimated = o.capacity_estimated; }
       match.opening_hours ??= o.opening_hours;
       match.fee_description ??= o.fee_description;
       match.has_fee ??= o.has_fee;
       match.max_height ??= o.max_height;
-      match.osm_url = o.osm_url;
-    } else if (!raws.some((r) => r.source === 'osm' && distanceMeters(r, o) < 40)) {
-      raws.push({ ...o });
+      match.osm_url ??= o.osm_url;
+      if (!match.name || /^(Parkplatz|Straßen-Parkplatz)$/.test(match.name)) match.osm_name = o.name;
+    } else if (!near.some((r) => r.source === 'osm' && distanceMeters(r, o) < 40)) {
+      const r = { ...o };
+      raws.push(r); index.add(r);
     }
   }
   const places = osm?.places?.length ? osm.places : [];
-  return raws.map((r) => makeSite(r, place, places, now));
+  return raws.map((r) => {
+    r.ctx = r.ctx || contextFor(r, osm);
+    return makeSite(r, place, places, now);
+  });
 }
+
+/** Parkhaus/Tiefgarage nur mit Parkhaus, Parkplatz nur mit Parkplatz zusammenlegen. */
+const GROUP = { CAR_PARK: 'g', UNDERGROUND: 'g', OFF_STREET_PARKING_GROUND: 'l', OTHER: 'l', ON_STREET: 's' };
+const sameKind = (a, b) => (GROUP[a.type] || 'l') === (GROUP[b.type] || 'l');
 
 /** Nächstgelegener Ort (Stadt/Gemeinde) mit Entfernung zum Ortszentrum. */
 function townFor(site, place, places) {
@@ -201,7 +326,7 @@ function townFor(site, place, places) {
 
 const TYPE_LABELS = {
   CAR_PARK: 'Parkhaus', UNDERGROUND: 'Tiefgarage',
-  OFF_STREET_PARKING_GROUND: 'Parkplatz', ON_STREET: 'Straßenrand',
+  OFF_STREET_PARKING_GROUND: 'Parkplatz', ON_STREET: 'Straßenrand', OTHER: 'Parkplatz',
 };
 
 export function makeSite(r, place, places = [], now = new Date()) {
@@ -231,14 +356,29 @@ export function makeSite(r, place, places = [], now = new Date()) {
     publicUrl: r.public_url || null, operatorName: r.operator_name || null,
     isParkAndRide, osmUrl: r.osm_url || null,
     ctx: r.ctx || null,
+    group: GROUP[r.type] === 'g' ? 'garage' : GROUP[r.type] === 's' ? 'street' : 'lot',
+    segments: r.segments || null, rule: r.rule || null, feeMixed: !!r.fee_mixed,
+    residentShare: r.resident_share || 0, maxStay: r.max_stay || null,
+    unnamed: !!r.unnamed || (r.type === 'ON_STREET' && !r.street && !r.osm_name),
   };
   site.town = townFor(site, place, places);
+  // Straßenparken ohne Straßennamen: Ortsteil dazuschreiben, damit die Einträge unterscheidbar bleiben.
+  // Ohne Namen: nach einem Orientierungspunkt in der Nähe benennen (Bahnhof, Rathaus, Museum …).
+  const landmark = site.unnamed && !r.address ? site.ctx?.pois?.find((p) => p.d <= 200) : null;
+  if (landmark) {
+    const n = landmark.n;
+    const what = !n ? landmark.label
+      : ['station', 'townhall', 'hospital'].includes(landmark.k) && !n.toLowerCase().includes(landmark.label.toLowerCase()) ? `${landmark.label} ${n}` : n;
+    site.displayName = `${site.typeLabel} bei ${what}`;
+  }
+  else if (site.displayName === 'Straßenparkplätze' && site.town?.name) site.displayName = `Straßenparkplätze ${site.town.name}`;
   return site;
 }
 
 function displayName(r, isParkAndRide, place) {
-  const name = (r.name || '').trim();
-  if (name === 'Parkplatz' || name === 'Straßen-Parkplatz') {
+  const name = (r.osm_name || r.name || '').trim();
+  if (r.type === 'ON_STREET' && r.street) return r.street;
+  if (name === 'Parkplatz' || name === 'Straßen-Parkplatz' || name === 'Straßenparkplätze') {
     const kind = r.type === 'ON_STREET' ? 'Straßenparkplätze' : 'Parkplatz';
     return (isParkAndRide ? `P+R-${kind}` : kind) + (r.address ? ` ${r.address}` : '');
   }

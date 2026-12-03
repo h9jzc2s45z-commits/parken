@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Parken</title>
-  <meta name="description" content="Freie Plätze in Parkhäusern in ganz Deutschland – Echtzeitdaten, wo öffentlich verfügbar, sonst gekennzeichnete Schätzungen.">
+  <meta name="description" content="Freie Parkplätze in Baden-Württemberg – Parkhäuser, Parkplätze und Straßenrand, mit Echtzeitdaten, wo öffentlich verfügbar, sonst gekennzeichnete Schätzungen.">
   <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -36,6 +36,16 @@
           <option value="distance">Entfernung</option>
           <option value="time">Schnellste Ankunft</option>
           <option value="name">Name</option>
+        </select>
+      </label>
+      <label class="select-wrap">
+        <span>Art</span>
+        <select id="kind">
+          <option value="all">Alle</option>
+          <option value="garage">Parkhäuser &amp; Tiefgaragen</option>
+          <option value="lot">Parkplätze</option>
+          <option value="street">Straßenrand</option>
+          <option value="pr">Park &amp; Ride</option>
         </select>
       </label>
       <label class="toggle">
@@ -73,7 +83,7 @@
       <label class="search-field">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.5 15.5 21 21" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
         <span class="sr-only">Ort suchen</span>
-        <input id="search-input" type="search" placeholder="Stadt, Straße oder Ort" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+        <input id="search-input" type="search" placeholder="Ort in Baden-Württemberg" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
       </label>
       <button class="done" data-close>Abbrechen</button>
     </div>
