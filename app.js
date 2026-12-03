@@ -1,22 +1,54 @@
 import {
-  CITIES, loadSites, distanceMeters, formatStand, formatDistance, formatNumber, formatOpeningHours,
+  DEFAULT_PLACE, SOURCES, SOURCE_LABEL, loadRealtime, loadOSM, cachedOSM, combine,
+  distanceMeters, formatStand, formatDistance, formatNumber, formatOpeningHours,
 } from './data.js';
+import { clamp } from './geo.js';
 import { estimateAll, percent } from './estimator.js';
+import { stateCode, loadSchoolHolidays, schoolHolidaysLoaded } from './holidays.js';
 
 const REFRESH_MS = 3 * 60 * 1000;
+
+// Städte mit öffentlichen Echtzeitdaten (Vorschläge in der Suche).
+const LIVE_CITIES = [
+  ['Stuttgart', 48.7758, 9.1800, 'Baden-Württemberg', 5000],
+  ['Hamburg', 53.5511, 9.9937, 'Hamburg', 5000],
+  ['Karlsruhe', 49.0094, 8.4044, 'Baden-Württemberg', 4000],
+  ['Freiburg im Breisgau', 47.9959, 7.8522, 'Baden-Württemberg', 4000],
+  ['Heidelberg', 49.4093, 8.6937, 'Baden-Württemberg', 4000],
+  ['Mannheim', 49.4875, 8.4660, 'Baden-Württemberg', 4000],
+  ['Ulm', 48.3984, 9.9916, 'Baden-Württemberg', 3000],
+  ['Konstanz', 47.6603, 9.1758, 'Baden-Württemberg', 3000],
+  ['Heilbronn', 49.1427, 9.2109, 'Baden-Württemberg', 3000],
+  ['Dresden', 51.0504, 13.7373, 'Sachsen', 5000],
+  ['Magdeburg', 52.1205, 11.6276, 'Sachsen-Anhalt', 4000],
+  ['Kaiserslautern', 49.4447, 7.7690, 'Rheinland-Pfalz', 3000],
+].map(([name, lat, lon, st, radius]) => ({ name, label: st, state: st, lat, lon, radius }));
 
 // ---------- Zustand ----------
 
 const store = {
   get(key, fallback) { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(key, value); } catch { /* privat/blockiert */ } },
+  json(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
 };
 
+function initialPlace() {
+  const saved = store.json('place', null);
+  if (saved?.lat && saved?.lon) return saved;
+  if (store.get('city', null) === 'nagold') { // aus der früheren Version mit Stadtauswahl
+    return { name: 'Nagold', label: 'Baden-Württemberg', state: 'Baden-Württemberg', lat: 48.5517, lon: 8.7247, radius: 2500 };
+  }
+  return DEFAULT_PLACE;
+}
+
 const state = {
-  city: CITIES[store.get('city', 'stuttgart')] || CITIES.stuttgart,
+  place: initialPlace(),
   sort: store.get('sort', 'free'),
   showStatic: store.get('showStatic', '1') === '1',
   tab: 'list',
+  realtime: [],
+  failed: [],
+  osm: null, osmKey: null, osmStatus: 'idle',
   sites: [],
   estimates: new Map(),
   lastFetch: null,
@@ -28,28 +60,74 @@ const state = {
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const placeKey = (p) => `${p.lat.toFixed(4)},${p.lon.toFixed(4)},${p.radius}`;
+const placeTitle = (p) => p.title || p.name;
 
 // ---------- Laden ----------
 
+function recompute() {
+  state.sites = combine(state.place, state.realtime, state.osm);
+  state.estimates = estimateAll(state.sites, stateCode(state.place.state));
+}
+
+/** OSM-Parkhäuser und Umgebung: aus dem Zwischenspeicher oder im Hintergrund laden. */
+function ensureOSM(place) {
+  const key = placeKey(place);
+  if (state.osmKey === key && (state.osmStatus === 'ok' || state.osmStatus === 'loading')) return;
+  state.osmKey = key;
+  state.osm = cachedOSM(place);
+  if (state.osm) { state.osmStatus = 'ok'; return; }
+  state.osmStatus = 'loading';
+  loadOSM(place)
+    .then((osm) => { if (state.osmKey !== key) return; state.osm = osm; state.osmStatus = 'ok'; })
+    .catch((e) => { console.warn('OSM', e); if (state.osmKey === key) state.osmStatus = 'error'; })
+    .finally(() => { if (state.osmKey === key) { recompute(); render(); } });
+}
+
 async function refresh() {
   const id = ++state.requestId;
-  const city = state.city;
+  const place = state.place;
   state.loading = true;
+  ensureOSM(place);
+  const st = stateCode(place.state);
+  if (st && !schoolHolidaysLoaded(st)) {
+    loadSchoolHolidays(st).then(() => { if (state.place === place) { recompute(); render(); } }).catch(() => {});
+  }
+  recompute();
   render();
   try {
-    const sites = await loadSites(city);
+    const { raws, failed } = await loadRealtime(place);
     if (id !== state.requestId) return;
-    state.sites = sites;
-    state.estimates = estimateAll(sites, city);
+    state.realtime = raws;
+    state.failed = failed;
     state.lastFetch = new Date();
     state.error = null;
+    recompute();
   } catch (e) {
     if (id !== state.requestId) return;
     console.error(e);
-    state.error = 'Daten konnten nicht geladen werden. Bitte später erneut versuchen.';
+    state.error = 'Echtzeitdaten konnten nicht geladen werden. Bitte später erneut versuchen.';
   } finally {
     if (id === state.requestId) { state.loading = false; render(); }
   }
+}
+
+function setPlace(place) {
+  state.place = place;
+  store.set('place', JSON.stringify(place));
+  if (!place.isLocation) {
+    const recents = store.json('recentPlaces', []).filter((p) => placeKey(p) !== placeKey(place));
+    store.set('recentPlaces', JSON.stringify([place, ...recents].slice(0, 6)));
+  }
+  state.realtime = [];
+  state.failed = [];
+  state.sites = [];
+  state.estimates = new Map();
+  state.lastFetch = null;
+  state.error = null;
+  mapPlaceKey = null;
+  window.scrollTo(0, 0);
+  refresh();
 }
 
 let timer = null;
@@ -66,13 +144,20 @@ document.addEventListener('visibilitychange', () => {
 const live = () => state.sites.filter((s) => s.isLive);
 const nonLive = () => state.sites.filter((s) => !s.isLive);
 const effectiveFree = (s) => s.freeSpaces ?? state.estimates.get(s.id)?.freeSpaces ?? -1;
-const distanceOf = (s) => (state.location ? distanceMeters(state.location, s) : null);
+
+/** Bezugspunkt für Entfernungen: eigener Standort, wenn er im Suchgebiet liegt, sonst der gesuchte Ort. */
+function reference() {
+  const p = state.place;
+  if (state.location && distanceMeters(state.location, p) < p.radius + 15000) return state.location;
+  return p;
+}
+const distanceOf = (s) => distanceMeters(reference(), s);
 
 function sorted(sites) {
   const byName = (a, b) => a.displayName.localeCompare(b.displayName, 'de');
   const list = [...sites];
   if (state.sort === 'name') return list.sort(byName);
-  if (state.sort === 'distance' && state.location) return list.sort((a, b) => distanceOf(a) - distanceOf(b));
+  if (state.sort === 'distance') return list.sort((a, b) => distanceOf(a) - distanceOf(b));
   return list.sort((a, b) => effectiveFree(b) - effectiveFree(a) || byName(a, b));
 }
 
@@ -89,7 +174,8 @@ function freeBlock(site, large = false) {
   }
   if (est) {
     const text = est.freeSpaces != null ? `≈ ${formatNumber(est.freeSpaces)}` : `≈ ${percent(est.occupancy)}`;
-    const cap = site.totalCapacity ? `geschätzt frei von ${formatNumber(site.totalCapacity)}` : 'geschätzt belegt';
+    const cap = site.totalCapacity
+      ? `geschätzt frei von ${site.capacityEstimated ? 'ca. ' : ''}${formatNumber(site.totalCapacity)}` : 'geschätzt belegt';
     return `<div class="num est lvl-${est.level}">${text}</div><div class="cap">${cap}</div>`;
   }
   return `<div class="num lvl-unknown">–</div>${site.totalCapacity ? `<div class="cap">${formatNumber(site.totalCapacity)} Plätze</div>` : ''}`;
@@ -109,11 +195,15 @@ function barBlock(site) {
 const badge = '<span class="badge">? Schätzung</span>';
 
 function footer() {
-  const c = state.city;
+  const used = new Set(state.sites.map((s) => s.source));
+  if (state.osm) used.add('osm');
+  const lines = ['mobidata', 'hamburg', 'parkendd', 'osm'].filter((k) => used.has(k)).map((k) => SOURCES[k]);
+  const st = stateCode(state.place.state);
+  if (st && schoolHolidaysLoaded(st)) lines.push('Schulferien: OpenHolidays API');
+  lines.push('Werte mit ≈ sind eigene Schätzungen.');
   return `<div class="footer">
     ${state.lastFetch ? `<p>Abgerufen ${state.lastFetch.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr · aktualisiert alle 3 Min.</p>` : ''}
-    <p>Daten: MobiData BW (${esc(c.dataSources)}) – Datenlizenz Deutschland – Namensnennung 2.0. Werte mit ≈ sind eigene Schätzungen.</p>
-    ${c.extraAttribution ? `<p>${esc(c.extraAttribution)}</p>` : ''}
+    ${lines.map((l) => `<p>${esc(l)}</p>`).join('')}
   </div>`;
 }
 
@@ -123,7 +213,7 @@ function row(site) {
   const est = site.isLive ? null : state.estimates.get(site.id);
   const sub = [site.typeLabel, formatDistance(distanceOf(site))].filter(Boolean).join(' · ');
   const meta = site.isLive || !est ? `<div class="meta">${esc(formatStand(site.isLive ? site.updated : null))}</div>` : badge;
-  return `<button class="row" data-id="${site.id}">
+  return `<button class="row" data-id="${esc(site.id)}">
     <div class="row-main">
       <div class="row-text"><div class="name">${esc(site.displayName)}</div><div class="sub">${esc(sub)}</div>${meta}</div>
       <div class="free">${freeBlock(site)}</div>
@@ -133,19 +223,33 @@ function row(site) {
 }
 
 function renderList() {
+  const p = state.place;
   const parts = [];
+  const km = (p.radius / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 });
+  parts.push(`<p class="summary">${esc(p.isLocation ? 'Rund um deinen Standort' : [p.name, p.label].filter(Boolean).join(' · '))} · Umkreis ${km} km</p>`);
   if (state.error) parts.push(`<div class="error">⚠︎ ${esc(state.error)}</div>`);
-  if (state.city.notice) parts.push(`<div class="notice">ⓘ <span>${esc(state.city.notice)}</span></div>`);
-  if (!state.sites.length && state.loading) parts.push('<div class="empty">Lade Belegung …</div>');
-
+  if (state.failed.length) parts.push(`<div class="notice">ⓘ <span>Gerade nicht erreichbar: ${esc(state.failed.join(', '))}.</span></div>`);
+  if (state.osmStatus === 'loading') {
+    parts.push('<div class="notice">⏳ <span>Suche weitere Parkhäuser und Umgebungsdaten in OpenStreetMap … Das kann beim ersten Mal bis zu einer Minute dauern.</span></div>');
+  } else if (state.osmStatus === 'error') {
+    parts.push('<div class="notice">ⓘ <span>OpenStreetMap ist gerade überlastet – Parkhäuser ohne Echtzeitdaten fehlen evtl. Tippe später auf Aktualisieren.</span></div>');
+  }
   const liveSites = live(), staticSites = nonLive();
+  if (!liveSites.length && staticSites.length && !state.loading) {
+    parts.push(`<div class="notice">ⓘ <span>Für ${esc(placeTitle(p))} gibt es keine öffentlichen Echtzeitdaten. Alle Werte sind Schätzungen.</span></div>`);
+  }
+  if (!state.sites.length && (state.loading || state.osmStatus === 'loading')) parts.push('<div class="empty">Lade Parkhäuser …</div>');
+  else if (!state.sites.length && state.osmStatus === 'ok' && !state.loading) {
+    parts.push(`<div class="empty">Keine Parkhäuser oder Tiefgaragen im Umkreis von ${km} km gefunden.</div>`);
+  }
+
   if (liveSites.length) {
     parts.push(`<h2 class="section-title">Echtzeit (${liveSites.length})</h2><div class="card">${sorted(liveSites).map(row).join('')}</div>`);
   }
   if (state.showStatic && staticSites.length) {
     parts.push(`<h2 class="section-title">Ohne Echtzeitdaten – geschätzt (${staticSites.length})</h2>
       <div class="card">${sorted(staticSites).map(row).join('')}</div>
-      <p class="footer">Schätzungen sind Annahmen aus Tageszeit, Wochentag, Feiertagen, Veranstaltungen, Preisen und Parkhäusern in der Nähe – das Parkhaus kann voller oder leerer sein.</p>`);
+      <p class="footer">Schätzungen sind Annahmen aus Tageszeit, Wochentag, Feiertagen und Schulferien, Lage zum Zentrum, Ortsgröße, Geschäften und Zielen in der Nähe, Preisen, Baustellen und Parkhäusern mit Echtzeitdaten – das Parkhaus kann voller oder leerer sein.</p>`);
   }
   if (state.sites.length && !liveSites.length && !state.showStatic) {
     parts.push('<div class="empty">Keine Echtzeitdaten. Schalte „Ohne Echtzeit zeigen“ ein, um Schätzungen zu sehen.</div>');
@@ -156,31 +260,31 @@ function renderList() {
 
 $('#list-view').addEventListener('click', (e) => {
   const btn = e.target.closest('.row');
-  if (btn) openDetail(Number(btn.dataset.id));
+  if (btn) openDetail(btn.dataset.id);
 });
 
 // ---------- Karte ----------
 
-let map = null, markers = [], meMarker = null, mapCity = null;
+let map = null, markers = [], meMarker = null, mapPlaceKey = null;
 
 // Kostenlose Vektorkarte von OpenFreeMap (ohne API-Schlüssel), folgt dem Hell-/Dunkelmodus.
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 const mapStyle = () => `https://tiles.openfreemap.org/styles/${darkQuery.matches ? 'dark' : 'liberty'}`;
-const lngLat = ([lat, lon]) => [lon, lat];
+const zoomFor = (radius) => clamp(15 - Math.log2(radius / 1500), 12, 15);
 
 function ensureMap() {
   if (map || !window.maplibregl) return;
   map = new maplibregl.Map({
     container: 'map', style: mapStyle(),
-    center: lngLat(state.city.center), zoom: state.city.zoom - 1,
+    center: [state.place.lon, state.place.lat], zoom: zoomFor(state.place.radius),
     attributionControl: false, pitchWithRotate: false, dragRotate: false,
   });
   map.touchZoomRotate.disableRotation();
   map.addControl(new maplibregl.AttributionControl({
-    compact: false, customAttribution: 'Parkdaten: MobiData BW (DL-DE/BY-2.0)',
+    compact: false, customAttribution: 'Parkdaten: MobiData BW · Hamburg (DL-DE/BY-2.0) · ParkenDD · OSM',
   }), 'bottom-left');
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
-  mapCity = state.city.id;
+  mapPlaceKey = placeKey(state.place);
   darkQuery.addEventListener?.('change', () => map.setStyle(mapStyle()));
 }
 
@@ -189,9 +293,9 @@ function renderMap() {
   ensureMap();
   if (!map) return;
   map.resize();
-  if (mapCity !== state.city.id) {
-    map.jumpTo({ center: lngLat(state.city.center), zoom: state.city.zoom - 1 });
-    mapCity = state.city.id;
+  if (mapPlaceKey !== placeKey(state.place)) {
+    map.jumpTo({ center: [state.place.lon, state.place.lat], zoom: zoomFor(state.place.radius) });
+    mapPlaceKey = placeKey(state.place);
   }
   markers.forEach((m) => m.remove());
   markers = [];
@@ -224,18 +328,151 @@ $('#locate').addEventListener('click', () => {
 
 // ---------- Standort ----------
 
-function requestLocation(then) {
-  if (!navigator.geolocation) return;
+function requestLocation(then, fail) {
+  if (!navigator.geolocation) { fail?.(); return; }
   navigator.geolocation.getCurrentPosition(
     (pos) => {
       state.location = { lat: pos.coords.latitude, lon: pos.coords.longitude };
       render();
       then?.();
     },
-    () => { /* abgelehnt: ohne Entfernung weiter */ },
+    () => fail?.(),
     { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 },
   );
 }
+
+// ---------- Suche ----------
+
+const PHOTON = 'https://photon.komoot.io';
+const searchDlg = $('#search');
+const searchInput = $('#search-input');
+const searchResults = $('#search-results');
+let searchItems = [], searchCtl = null, searchTimer = null;
+
+function placeFromPhoton(f) {
+  const p = f.properties || {};
+  if (p.countrycode !== 'DE' || ['state', 'country'].includes(p.type)) return null;
+  if (p.osm_key === 'public_transport' || ['bus_stop', 'platform', 'stop_position', 'tram_stop', 'halt', 'political'].includes(p.osm_value)) return null;
+  const [lon, lat] = f.geometry.coordinates;
+  const isArea = p.osm_key === 'place' || p.osm_key === 'boundary' || ['city', 'district', 'locality', 'county'].includes(p.type);
+  let radius = isArea ? 2500 : 1500;
+  if (isArea && p.extent) {
+    const [w, n, e, s] = p.extent;
+    const wm = Math.abs(e - w) * 111000 * Math.cos(lat * Math.PI / 180), hm = Math.abs(n - s) * 111000;
+    radius = Math.round(clamp(0.25 * Math.min(wm, hm), 1500, 5000) / 100) * 100;
+  }
+  if (p.type === 'county') radius = 5000;
+  const name = [p.name || p.street, p.housenumber].filter(Boolean).join(' ') || p.city;
+  const town = p.city || p.district;
+  const label = isArea
+    ? [p.county && p.county !== p.name ? p.county : null, p.state].filter(Boolean).join(', ')
+    : [[p.postcode, town].filter(Boolean).join(' '), p.state].filter(Boolean).join(', ');
+  return { name, title: isArea ? name : (town || name), label, state: p.state || null, lat, lon, radius, kind: p.osm_key };
+}
+
+/** Verwaltungsgrenze + gleichnamiger Ortsmittelpunkt → ein Eintrag mit dem Mittelpunkt (Stadtzentrum). */
+function mergeAreas(items) {
+  const out = [];
+  for (const it of items) {
+    if (it.kind === 'boundary') {
+      const node = items.find((o) => o.kind === 'place' && o.name === it.name && distanceMeters(o, it) < 15000);
+      if (node) { node.radius = Math.max(node.radius, it.radius); continue; }
+    }
+    out.push(it);
+  }
+  return out.map(({ kind, ...rest }) => rest);
+}
+
+function searchRow(p, i, icon = '📍') {
+  return `<button class="search-row" data-i="${i}"><span class="search-icon" aria-hidden="true">${icon}</span>
+    <span><span class="search-name">${esc(p.name)}</span>${p.label ? `<span class="search-sub">${esc(p.label)}</span>` : ''}</span></button>`;
+}
+
+function renderSearch(status) {
+  const q = searchInput.value.trim();
+  const group = (rows) => `<div class="card search-group">${rows}</div>`;
+  const parts = [group('<button class="search-row" data-loc><span class="search-icon" aria-hidden="true">➤</span><span><span class="search-name">Aktueller Standort</span><span class="search-sub">Parkhäuser rund um dich</span></span></button>')];
+  if (q.length < 2) {
+    const recents = store.json('recentPlaces', []);
+    searchItems = [...recents, ...LIVE_CITIES];
+    if (recents.length) parts.push(`<h3 class="search-title">Zuletzt gesucht</h3>${group(recents.map((p, i) => searchRow(p, i, '🕘')).join(''))}`);
+    parts.push(`<h3 class="search-title">Städte mit Echtzeitdaten</h3>${group(LIVE_CITIES.map((p, i) => searchRow(p, recents.length + i, '●')).join(''))}`);
+  } else if (status) {
+    parts.push(`<p class="search-status">${esc(status)}</p>`);
+  } else {
+    parts.push(searchItems.length ? `<h3 class="search-title">Orte</h3>${group(searchItems.map((p, i) => searchRow(p, i)).join(''))}`
+      : '<p class="search-status">Kein Ort in Deutschland gefunden.</p>');
+  }
+  parts.push('<p class="search-credit">Ortssuche: Photon (komoot) · Daten © OpenStreetMap-Mitwirkende</p>');
+  searchResults.innerHTML = parts.join('');
+}
+
+async function runSearch(q) {
+  searchCtl?.abort();
+  searchCtl = new AbortController();
+  try {
+    const url = `${PHOTON}/api/?q=${encodeURIComponent(q)}&lang=de&limit=15&bbox=5.86,47.27,15.05,55.06`;
+    const res = await fetch(url, { signal: searchCtl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    const seen = new Set();
+    searchItems = mergeAreas((json.features || []).map(placeFromPhoton).filter(Boolean)).filter((p) => {
+      const k = `${p.name}|${p.label}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).slice(0, 8);
+    if (searchInput.value.trim() === q) renderSearch();
+  } catch (e) {
+    if (e.name !== 'AbortError') renderSearch('Suche gerade nicht möglich. Bitte erneut versuchen.');
+  }
+}
+
+function openSearch() {
+  searchInput.value = '';
+  renderSearch();
+  searchDlg.showModal();
+  searchInput.focus();
+}
+
+searchInput.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  const q = searchInput.value.trim();
+  if (q.length < 2) { searchCtl?.abort(); renderSearch(); return; }
+  renderSearch('Suche …');
+  searchTimer = setTimeout(() => runSearch(q), 300);
+});
+searchInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && searchItems.length && searchInput.value.trim().length >= 2) {
+    e.preventDefault();
+    searchDlg.close();
+    setPlace(searchItems[0]);
+  }
+});
+
+searchResults.addEventListener('click', (e) => {
+  const loc = e.target.closest('[data-loc]');
+  if (loc) {
+    loc.querySelector('.search-sub').textContent = 'Standort wird ermittelt …';
+    requestLocation(async () => {
+      const { lat, lon } = state.location;
+      let props = {};
+      try { props = (await (await fetch(`${PHOTON}/reverse?lat=${lat}&lon=${lon}&lang=de`)).json()).features?.[0]?.properties || {}; } catch { /* ohne Ortsnamen */ }
+      searchDlg.close();
+      setPlace({ name: 'Mein Standort', title: props.city || props.name || 'meinem Standort', label: props.city || null, state: props.state || null, lat, lon, radius: 2000, isLocation: true });
+    }, () => { loc.querySelector('.search-sub').textContent = 'Standort nicht verfügbar – bitte Freigabe prüfen.'; });
+    return;
+  }
+  const btn = e.target.closest('.search-row[data-i]');
+  if (btn) {
+    searchDlg.close();
+    setPlace(searchItems[Number(btn.dataset.i)]);
+  }
+});
+searchDlg.addEventListener('click', (e) => {
+  if (e.target === searchDlg || e.target.closest('[data-close]')) searchDlg.close();
+});
+$('#search-btn').addEventListener('click', openSearch);
 
 // ---------- Details ----------
 
@@ -268,18 +505,18 @@ function renderDetail() {
       <p style="margin:8px 0">Für dieses Parkhaus gibt es keine Echtzeitdaten. Die Werte sind eine <strong>Annahme</strong> – das Parkhaus kann deutlich voller oder leerer sein.</p>
       <div class="label">Berücksichtigt</div>
       <ul>${est.factors.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
-      <div class="small">Nicht berücksichtigt: einzelne Konzerte, Spiele und Messen, Wetter, Baustellen und Sperrungen.</div>
+      <div class="small">Nicht berücksichtigt: einzelne Konzerte, Spiele und Messen, Wetter, Baustellen und Sperrungen, die nicht in OpenStreetMap eingetragen sind.</div>
     </div>` : '';
 
   const info = [];
   if (site.openingHours) info.push(infoRow('Öffnungszeiten', formatOpeningHours(site.openingHours)));
+  else if (site.openingText) info.push(infoRow('Öffnungszeiten', site.openingText));
+  if (site.capacityEstimated && site.totalCapacity) info.push(infoRow('Kapazität', `ca. ${formatNumber(site.totalCapacity)} Plätze (geschätzt aus Grundfläche und Etagen)`));
   if (site.feeDescription) info.push(infoRow('Gebühren', site.feeDescription));
   if (site.maxHeight) info.push(infoRow('Max. Einfahrtshöhe', `${(site.maxHeight / 100).toLocaleString('de-DE', { minimumFractionDigits: 2 })} m`));
   if (site.operatorName) info.push(infoRow('Betreiber', site.operatorName));
-  if (site.osmUrl) {
-    info.push(infoRow('Quelle', 'OpenStreetMap – nur Lage und Stammdaten, keine Belegung'));
-    info.push(`<a href="${esc(site.osmUrl)}" target="_blank" rel="noopener">Eintrag in OpenStreetMap</a>`);
-  }
+  info.push(infoRow('Quelle', site.source === 'osm' ? 'OpenStreetMap – nur Lage und Stammdaten, keine Belegung' : SOURCE_LABEL[site.source] || site.source));
+  if (site.osmUrl) info.push(`<a href="${esc(site.osmUrl)}" target="_blank" rel="noopener">Eintrag in OpenStreetMap</a>`);
   if (site.publicUrl) info.push(`<a href="${esc(site.publicUrl)}" target="_blank" rel="noopener">Website des Betreibers</a>`);
 
   dlg.innerHTML = `
@@ -303,7 +540,7 @@ function renderDetail() {
         <a class="btn secondary" href="${googleUrl}" target="_blank" rel="noopener">Route in Google Maps</a>
         <button class="btn plain" data-show-map>Auf der Karte zeigen</button>
       </div>
-      ${info.length ? `<div class="info">${info.join('')}</div>` : ''}
+      <div class="info">${info.join('')}</div>
       ${footer()}
     </div>`;
 }
@@ -342,19 +579,6 @@ function updateTopHeight() {
 document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
 window.addEventListener('resize', () => { updateTopHeight(); map?.resize(); });
 
-const citySelect = $('#city');
-citySelect.innerHTML = Object.values(CITIES).map((c) => `<option value="${c.id}">${c.name}</option>`).join('');
-citySelect.value = state.city.id;
-citySelect.addEventListener('change', () => {
-  state.city = CITIES[citySelect.value];
-  store.set('city', state.city.id);
-  state.sites = [];
-  state.estimates = new Map();
-  state.lastFetch = null;
-  state.error = null;
-  refresh();
-});
-
 const sortSelect = $('#sort');
 sortSelect.value = state.sort;
 sortSelect.addEventListener('change', () => {
@@ -372,16 +596,21 @@ staticToggle.addEventListener('change', () => {
   render();
 });
 
-$('#refresh').addEventListener('click', () => refresh());
+$('#refresh').addEventListener('click', () => {
+  if (state.osmStatus === 'error') state.osmKey = null; // OSM erneut versuchen
+  refresh();
+});
 
 // ---------- Rendern ----------
 
 function render() {
-  $('#title').textContent = `Parken ${state.city.name}`;
-  document.title = `Parken ${state.city.name}`;
+  const title = `Parken ${placeTitle(state.place)}`;
+  $('#title').textContent = title;
+  document.title = title;
   const btn = $('#refresh');
+  const busy = state.loading || state.osmStatus === 'loading';
   btn.disabled = state.loading;
-  btn.classList.toggle('spinning', state.loading);
+  btn.classList.toggle('spinning', busy);
   renderList();
   renderMap();
   if (openId != null) renderDetail();
@@ -390,7 +619,6 @@ function render() {
 // ---------- Start ----------
 
 updateTopHeight();
-render();
 refresh();
 scheduleRefresh();
 if (state.sort === 'distance') requestLocation();

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Parken Stuttgart</title>
-  <meta name="description" content="Freie Plätze in den Parkhäusern von Stuttgart und Nagold – Echtzeitdaten von MobiData BW, sonst gekennzeichnete Schätzungen.">
+  <title>Parken</title>
+  <meta name="description" content="Freie Plätze in Parkhäusern in ganz Deutschland – Echtzeitdaten, wo öffentlich verfügbar, sonst gekennzeichnete Schätzungen.">
   <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -20,13 +20,12 @@
 <body>
   <header class="topbar">
     <div class="topbar-row">
-      <label class="city-pill" title="Stadt wählen">
-        <span class="sr-only">Stadt</span>
-        <select id="city"></select>
-      </label>
-      <h1 id="title">Parken</h1>
       <button id="refresh" class="icon-btn" aria-label="Aktualisieren" title="Aktualisieren">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <h1 id="title">Parken</h1>
+      <button id="search-btn" class="icon-btn" aria-label="Ort suchen" title="Ort suchen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.5 15.5 21 21" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
       </button>
     </div>
     <div class="topbar-row controls" id="list-controls">
@@ -67,6 +66,18 @@
   </nav>
 
   <dialog id="detail" aria-labelledby="detail-title"></dialog>
+
+  <dialog id="search" class="search-sheet" aria-label="Ort suchen">
+    <div class="search-head">
+      <label class="search-field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.5 15.5 21 21" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+        <span class="sr-only">Ort suchen</span>
+        <input id="search-input" type="search" placeholder="Stadt, Straße oder Ort" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+      </label>
+      <button class="done" data-close>Abbrechen</button>
+    </div>
+    <div id="search-results" class="search-results"></div>
+  </dialog>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.js"></script>
   <script type="module" src="app.js"></script>

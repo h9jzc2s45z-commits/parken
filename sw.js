@@ -1,7 +1,7 @@
 // Service Worker: hält die App-Dateien offline bereit. Belegungsdaten kommen immer frisch aus dem Netz.
-const CACHE = 'parken-v3';
+const CACHE = 'parken-v4';
 const SHELL = [
-  './', 'index.html', 'style.css', 'app.js', 'data.js', 'estimator.js', 'osm_nagold.json',
+  './', 'index.html', 'style.css', 'app.js', 'data.js', 'estimator.js', 'geo.js', 'osm.js', 'holidays.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.js',
@@ -23,7 +23,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET') return;
   // Belegung und Kartenkacheln nicht zwischenspeichern.
-  if (url.hostname.includes('mobidata-bw.de') || url.hostname.includes('openfreemap.org')) return;
+  // Live-Daten, Suche und Kartenkacheln nie aus dem Cache.
+  if (url.origin !== location.origin && url.hostname !== 'cdnjs.cloudflare.com') return;
   // App-Dateien: erst Netz (damit Updates ankommen), bei Offline der Cache.
   event.respondWith(
     // Eigene Dateien immer beim Server nachprüfen (no-cache), damit Updates sofort ankommen.

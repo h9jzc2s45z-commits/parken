@@ -1,7 +1,7 @@
 {
-  "name": "Parken Stuttgart & Nagold",
+  "name": "Parken – freie Parkhäuser",
   "short_name": "Parken",
-  "description": "Freie Plätze in den Parkhäusern von Stuttgart und Nagold – Echtzeitdaten von MobiData BW, sonst gekennzeichnete Schätzungen.",
+  "description": "Freie Plätze in Parkhäusern in ganz Deutschland – Echtzeitdaten, wo öffentlich verfügbar, sonst gekennzeichnete Schätzungen.",
   "lang": "de",
   "start_url": "./",
   "scope": "./",

@@ -1,7 +1,10 @@
 // Schätzung der Auslastung für Parkhäuser ohne Echtzeitdaten – ausdrücklich eine Annahme.
-// Entspricht OccupancyEstimator.swift der iOS-App.
+// Berücksichtigt Tageszeit, Wochentag, Feiertage und Schulferien des Bundeslands, Lage zum Ortszentrum,
+// Ortsgröße, Geschäfte/Gastronomie/Ziele in der Nähe, Preise, Baustellen, Zufahrt und Parkhäuser mit Echtzeitdaten.
 
-import { clamp, distanceMeters, cityCenter, formatDistance, formatOpeningHours } from './data.js';
+import { clamp, distanceMeters } from './geo.js';
+import { formatDistance, formatOpeningHours } from './data.js';
+import { holidayName as stateHoliday, schoolHoliday } from './holidays.js';
 
 // ---------- Zeit (immer deutsche Ortszeit) ----------
 
@@ -21,30 +24,10 @@ function berlinParts(date) {
   };
 }
 
-// ---------- Feiertage Baden-Württemberg ----------
+// ---------- Feiertage (Bundesland aus dem Kontext) ----------
 
-function easterSunday(year) {
-  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
-  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
-  const h = (19 * a + b - d - g + 15) % 30;
-  const i = Math.floor(c / 4), k = c % 4;
-  const l = (32 + 2 * e + 2 * i - h - k) % 7;
-  const m = Math.floor((a + 11 * h + 22 * l) / 451);
-  const n = h + l - 7 * m + 114;
-  return { month: Math.floor(n / 31), day: (n % 31) + 1 };
-}
-
-function holidayName({ year, month, day }) {
-  const fixed = {
-    '1-1': 'Neujahr', '1-6': 'Heilige Drei Könige', '5-1': 'Tag der Arbeit',
-    '10-3': 'Tag der Deutschen Einheit', '11-1': 'Allerheiligen',
-    '12-25': '1. Weihnachtstag', '12-26': '2. Weihnachtstag',
-  };
-  if (fixed[`${month}-${day}`]) return fixed[`${month}-${day}`];
-  const e = easterSunday(year);
-  const offset = (Date.UTC(year, month - 1, day) - Date.UTC(year, e.month - 1, e.day)) / 86400000;
-  return { '-2': 'Karfreitag', 1: 'Ostermontag', 39: 'Christi Himmelfahrt', 50: 'Pfingstmontag', 60: 'Fronleichnam' }[offset] || null;
-}
+let currentState = null;
+const holidayName = (t) => stateHoliday(t, currentState);
 
 // ---------- Öffnungszeiten (vereinfachtes OSM-Format) ----------
 
@@ -113,18 +96,32 @@ const CATEGORY = {
   parkAndRide: 'Park & Ride', longTerm: 'Dauerparker',
 };
 
-function categoryOf(site, city) {
+/** Radius der Innenstadt je nach Ortsgröße. */
+function innerRadius(town) {
+  if (town?.pop) return clamp(250 * Math.sqrt(town.pop / 10000), 400, 1800);
+  return { city: 1300, town: 600, village: 300 }[town?.kind] ?? 900;
+}
+
+const nearPoi = (site, kind, maxD) => site.ctx?.pois?.find((p) => p.k === kind && p.d <= maxD) || null;
+
+function categoryOf(site) {
   const text = [site.name, site.feeDescription, site.operatorName].filter(Boolean).join(' ').toLowerCase();
   const has = (...words) => words.some((w) => text.includes(w));
-  const dist = distanceMeters(site, cityCenter(city));
+  const town = site.town, inner = innerRadius(town), dist = town?.d ?? 0;
   if (site.isParkAndRide || has('p+r', 'park and ride', 'park & ride', 'kombiticket')) return 'parkAndRide';
   if ((site.feeDescription || '').startsWith('Monat')) return 'longTerm';
   if (has('hospital', 'klinik', 'krankenhaus')) return 'hospital';
   if (has('bahnhof', 'hbf')) return 'station';
   if (has('campus', 'universität', 'hochschule', 'akademie')) return 'university';
   if (has('bank', 'wirtschaft', 'verwaltung', 'pallas')) return 'office';
+  if (dist >= inner) {
+    if (nearPoi(site, 'hospital', 350)) return 'hospital';
+    if (nearPoi(site, 'university', 400)) return 'university';
+    if (nearPoi(site, 'station', 250)) return 'station';
+  }
+  if (nearPoi(site, 'mall', 250)) return 'shopping';
   if (dist > 2000 && has('markt', 'kursaal', 'centrum', 'galerie')) return 'district';
-  return dist < city.innerCityRadius ? 'shopping' : 'district';
+  return dist < inner ? 'shopping' : 'district';
 }
 
 const flat = (v) => Array(24).fill(v);
@@ -178,46 +175,64 @@ function profileValue(category, dayType, hour, minute) {
 const MARKTPLATZ = { lat: 48.7756, lon: 9.1786 };
 const WASEN = { lat: 48.7938, lon: 9.2200 };
 const EVENTS = [
-  { name: 'Stuttgarter Weihnachtsmarkt', city: 'stuttgart', at: MARKTPLATZ, radius: 900, start: 1125, end: 1223, hours: [11, 21], boost: 0.15 },
-  { name: 'Stuttgarter Weindorf', city: 'stuttgart', at: MARKTPLATZ, radius: 800, start: 826, end: 906, hours: [11, 23], boost: 0.12 },
-  { name: 'Frühlingsfest auf dem Cannstatter Wasen', city: 'stuttgart', at: WASEN, radius: 1500, start: 418, end: 510, hours: [12, 23], boost: 0.20 },
-  { name: 'Cannstatter Volksfest', city: 'stuttgart', at: WASEN, radius: 1500, start: 925, end: 1011, hours: [12, 23], boost: 0.25 },
+  { name: 'Stuttgarter Weihnachtsmarkt', at: MARKTPLATZ, radius: 900, start: 1125, end: 1223, hours: [11, 21], boost: 0.15, xmas: true },
+  { name: 'Stuttgarter Weindorf', at: MARKTPLATZ, radius: 800, start: 826, end: 906, hours: [11, 23], boost: 0.12 },
+  { name: 'Frühlingsfest auf dem Cannstatter Wasen', at: WASEN, radius: 1500, start: 418, end: 510, hours: [12, 23], boost: 0.20 },
+  { name: 'Cannstatter Volksfest', at: WASEN, radius: 1500, start: 925, end: 1011, hours: [12, 23], boost: 0.25 },
 ];
 const period = (e) => `${e.start % 100}.${Math.floor(e.start / 100)}.–${e.end % 100}.${Math.floor(e.end / 100)}.`;
 
 // ---------- Texte ----------
 
 export const percent = (v) => `${Math.round(clamp(v, 0, 1) * 100)} %`;
-const points = (v) => `${Math.round(v * 100)} Prozentpunkte`;
+const signed = (v) => `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v * 100))} Prozentpunkte`;
 const euro = (v) => v.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
+const named = (p) => (p.n ? `${p.label} „${p.n}“` : p.label);
 
 function deviationText(anomaly, applied, subject) {
   const p = Math.round(Math.abs(anomaly) * 100);
   if (p < 3) return `${subject} sind etwa so belegt wie üblich.`;
-  const a = Math.round(applied * 100);
-  return `${subject} sind gerade ${p} Prozentpunkte ${anomaly > 0 ? 'voller' : 'leerer'} als üblich – abgeschwächt übertragen: ${a > 0 ? '+' : '−'}${Math.abs(a)} Prozentpunkte.`;
+  return `${subject} sind gerade ${p} Prozentpunkte ${anomaly > 0 ? 'voller' : 'leerer'} als üblich – abgeschwächt übertragen: ${signed(applied)}.`;
 }
 
 // ---------- Preis ----------
 
-/** Preis für eine Stunde aus der Gebührenbeschreibung (z. B. „1 Std.: 3,50 €“, „30 Min.: 2,00 €“). */
+const NUM = String.raw`([0-9]+(?:[.,][0-9]{1,2})?)\s*(?:€|EUR|Euro)`;
+const HOUR = String.raw`(?:1\s*)?(?:h|hour|std\.?|stunde)(?![a-zäöü])`;
+const HALF = String.raw`(?:30\s*min(?:uten|\.)?|1\/2\s*(?:std\.?|stunde)|halbe stunde)`;
+const toNum = (x) => parseFloat(x.replace(',', '.'));
+
+/** Preis für eine Stunde aus der Gebührenbeschreibung (MobiData, Hamburg, OSM „charge“). */
 export function hourlyPrice(fee) {
   if (!fee) return null;
-  let m = fee.match(/(?:1 Std\.|60 Min\.|Bis 1 Stunde)[^0-9]{0,12}?([0-9]+,[0-9]{2})/);
-  if (m) return parseFloat(m[1].replace(',', '.'));
-  m = fee.match(/(?:30 Min\.|1\/2 Stunde)[^0-9]{0,12}?([0-9]+,[0-9]{2})/);
-  if (m) return parseFloat(m[1].replace(',', '.')) * 2;
+  const tries = [
+    [new RegExp(String.raw`(?:1 Std\.|60 Min\.|Bis 1 Stunde|1 Stunde)[^0-9]{0,12}?([0-9]+,[0-9]{2})`, 'i'), 1],
+    [new RegExp(String.raw`(?:pro|je|jede)\s*(?:angefangene\s*)?${HOUR}\s*:?\s*${NUM}`, 'i'), 1],
+    [new RegExp(String.raw`${NUM}\s*(?:\/|pro|je)\s*(?:angefangene\s*)?${HOUR}`, 'i'), 1],
+    [new RegExp(String.raw`(?:30 Min\.|1\/2 Stunde)[^0-9]{0,12}?([0-9]+,[0-9]{2})`, 'i'), 2],
+    [new RegExp(String.raw`(?:pro|je|jede)\s*(?:angefangene\s*)?${HALF}\s*:?\s*${NUM}`, 'i'), 2],
+    [new RegExp(String.raw`${NUM}\s*(?:\/|pro|je)\s*${HALF}`, 'i'), 2],
+  ];
+  for (const [re, factor] of tries) {
+    const m = fee.match(re);
+    if (m) { const v = toNum(m[1]) * factor; if (v > 0 && v < 20) return v; }
+  }
   return null;
 }
 
 // ---------- Schätzung ----------
 
-/** Erwartete Auslastung aus Nutzungsart, Wochentag/Uhrzeit, Feiertagen, Ferien und Veranstaltungen. */
-function baseline(site, city, date) {
-  const category = categoryOf(site, city);
+const SHOP_HOURS = (t, dayType) => dayType !== 2 && t.hour >= 9 && t.hour < 20;
+
+/** Erwartete Auslastung aus Nutzungsart, Zeit, Kalender, Lage und Umgebung. */
+function baseline(site, date) {
+  const category = categoryOf(site);
   const t = berlinParts(date);
   const md = t.month * 100 + t.day;
   const factors = [];
+  const add = (v, text) => { value += v; factors.push(`${text}: ${signed(v)}.`); };
+  let structural = 0; // Lage und Umgebung – zusammen begrenzt, damit sich Effekte nicht aufschaukeln
+  const addS = (v, text) => { structural += v; factors.push(`${text}: ${signed(v)}.`); };
 
   let dayType = t.weekday === 6 ? 2 : t.weekday === 5 ? 1 : 0;
   let dayLabel = WEEKDAYS_DE[t.weekday];
@@ -229,29 +244,92 @@ function baseline(site, city, date) {
 
   let value = profileValue(category, dayType, t.hour, t.minute);
   factors.push(`Typische Belegung für „${CATEGORY[category]}“ am ${dayLabel} um ${t.hour} Uhr: ca. ${percent(value)}.`);
+  const retail = category === 'shopping' || category === 'district';
 
+  // Lage: Entfernung zum Ortszentrum und Ortsgröße.
+  const town = site.town;
+  if (town && retail) {
+    const inner = innerRadius(town);
+    const where = `${formatDistance(town.d)} vom Zentrum von ${town.name}`;
+    if (town.d < inner && SHOP_HOURS(t, dayType)) addS(0.07 * (1 - town.d / inner), `Zentrale Lage (${where})`);
+    else if (town.d > 2.5 * inner) addS(-0.05, `Randlage (${where})`);
+    else factors.push(`Lage: ${where}.`);
+    const pop = town.pop;
+    const size = pop ? (pop >= 500000 ? 0 : pop >= 200000 ? -0.02 : pop >= 50000 ? -0.04 : pop >= 20000 ? -0.06 : -0.08)
+      : { city: -0.02, town: -0.06, village: -0.1 }[town.kind] ?? 0;
+    if (size) {
+      const sizeText = pop ? `${town.name} hat ca. ${pop.toLocaleString('de-DE')} Einwohner` : `${town.name} ist ${town.kind === 'city' ? 'eine Stadt' : town.kind === 'town' ? 'eine Kleinstadt' : 'ein Dorf'}`;
+      addS(size, `${sizeText} – weniger Parkdruck als in einer Großstadt`);
+    }
+  }
+
+  // Umgebung aus OpenStreetMap.
+  const ctx = site.ctx;
+  if (ctx) {
+    if (retail && SHOP_HOURS(t, dayType)) {
+      const s = clamp(Math.log1p(ctx.shops) / Math.log1p(120), 0, 1);
+      const v = (s - 0.4) * 0.12;
+      if (Math.abs(v) >= 0.01) addS(v, `${ctx.shops} Geschäfte im Umkreis von 400 m – ${v > 0 ? 'viel' : 'wenig'} Einkaufsverkehr`);
+    }
+    if (t.hour >= 18 && t.hour <= 23 && ctx.food > 0) {
+      const v = clamp(Math.log1p(ctx.food) / Math.log1p(60), 0, 1) * (t.weekday >= 3 && t.weekday <= 5 ? 0.09 : 0.05);
+      if (v >= 0.01) addS(v, `${ctx.food} Restaurants, Cafés und Bars in 400 m – Abendbetrieb`);
+    }
+    const culture = nearPoi(site, 'culture', 400);
+    if (culture && t.hour >= 18 && t.hour <= 23) addS(0.06, `${named(culture)} in ${formatDistance(culture.d)} – Abendvorstellungen`);
+    const sight = nearPoi(site, 'sight', 500);
+    if (sight && dayType !== 0 && t.hour >= 10 && t.hour < 18) addS(0.05, `${named(sight)} in ${formatDistance(sight.d)} – Ausflugsverkehr am Wochenende/Feiertag`);
+    const market = nearPoi(site, 'market', 300);
+    if (market && t.weekday === 5 && t.hour >= 7 && t.hour < 13 && !holiday) addS(0.04, `${named(market)} in ${formatDistance(market.d)} – samstags Wochenmarkt (angenommen)`);
+    const mall = nearPoi(site, 'mall', 250);
+    if (mall && retail) factors.push(`${named(mall)} in ${formatDistance(mall.d)}.`);
+    for (const kind of ['stadium', 'fair']) {
+      const p = nearPoi(site, kind, kind === 'stadium' ? 1000 : 600);
+      if (p) factors.push(`${named(p)} in ${formatDistance(p.d)} – an Spiel- bzw. Messetagen deutlich voller (Termine nicht berücksichtigt).`);
+    }
+    if (ctx.construction?.length) {
+      const c = ctx.construction[0];
+      addS(-0.04, `Straßenbaustelle${c.n ? ` (${c.n})` : ''} in ${formatDistance(c.d)} laut OpenStreetMap – Zufahrt evtl. erschwert`);
+    }
+  }
+  if (site.maxHeight && site.maxHeight < 200) {
+    addS(-0.02, `Niedrige Einfahrt (${(site.maxHeight / 100).toLocaleString('de-DE')} m) – für hohe Autos ungeeignet`);
+  }
+
+  const applied = clamp(structural, -0.15, 0.15);
+  value += applied;
+  if (applied !== structural) factors.push(`Lage- und Umgebungsfaktoren zusammen auf ${signed(applied)} begrenzt.`);
+
+  // Ferien.
   const commuter = ['office', 'parkAndRide', 'university', 'station'];
-  if (dayType === 0 && commuter.includes(category) && (md >= 1223 || md <= 106 || (md >= 730 && md <= 912))) {
-    value *= 0.8;
-    factors.push('Ferienzeit (ungefähr) – weniger Pendler: −20 %.');
+  if (dayType === 0 && commuter.includes(category)) {
+    const sh = currentState ? schoolHoliday(currentState, t) : undefined;
+    if (sh) { value *= 0.8; factors.push(`${sh.name} – weniger Pendler: −20 %.`); }
+    else if (sh === undefined && (md >= 1223 || md <= 106 || (md >= 730 && md <= 912))) {
+      value *= 0.8; factors.push('Ferienzeit (ungefähr) – weniger Pendler: −20 %.');
+    }
   }
   if (category === 'university' && ((md >= 210 && md <= 415) || (md >= 725 && md <= 1014))) {
     value *= 0.6;
     factors.push('Vorlesungsfreie Zeit (ungefähr): −40 %.');
   }
-  if ((category === 'shopping' || category === 'district') && md >= 1125 && md <= 1223 && dayType !== 2 && t.hour >= 10 && t.hour <= 20) {
-    const boost = dayType === 1 ? 0.08 : 0.04;
-    value += boost;
-    factors.push(`Weihnachtsgeschäft: +${points(boost)}.`);
+
+  // Saison und Veranstaltungen.
+  if (retail && md >= 1125 && md <= 1223 && dayType !== 2 && t.hour >= 10 && t.hour <= 20) {
+    add(dayType === 1 ? 0.08 : 0.04, 'Weihnachtsgeschäft');
   }
+  let xmasEvent = false;
   for (const ev of EVENTS) {
-    if (ev.city !== city.id || md < ev.start || md > ev.end || t.hour < ev.hours[0] || t.hour > ev.hours[1]) continue;
+    if (md < ev.start || md > ev.end || t.hour < ev.hours[0] || t.hour > ev.hours[1]) continue;
     const d = distanceMeters(site, ev.at);
     if (d >= ev.radius) continue;
     let boost = ev.boost * (1 - 0.5 * d / ev.radius);
     if (dayType !== 0) boost *= 1.4;
-    value += boost;
-    factors.push(`${ev.name} (ungefähr ${period(ev)}) in ${formatDistance(d)}: +${points(boost)}.`);
+    if (ev.xmas) xmasEvent = true;
+    add(boost, `${ev.name} (ungefähr ${period(ev)}) in ${formatDistance(d)}`);
+  }
+  if (!xmasEvent && category === 'shopping' && md >= 1125 && md <= 1223 && t.hour >= 16 && t.hour <= 21 && town?.kind !== 'village') {
+    add(dayType !== 0 ? 0.05 : 0.03, 'Weihnachtsmarkt-Saison, abends (in den meisten Städten ca. 25.11.–23.12., angenommen)');
   }
   return { value, factors, category };
 }
@@ -266,7 +344,7 @@ function makeEstimate(occupancy, capacity, closed, confidence, factors) {
   return { occupancy, capacity, closed, confidence, factors, freeSpaces, level };
 }
 
-function estimate(site, city, date, all, liveAnomalies) {
+function estimate(site, date, all, liveAnomalies) {
   const cap = site.totalCapacity;
   const lower = site.name.toLowerCase();
   if (lower.includes('sanierung') || lower.includes('geschlossen')) {
@@ -277,7 +355,7 @@ function estimate(site, city, date, all, liveAnomalies) {
       [`Laut Öffnungszeiten jetzt geschlossen (${formatOpeningHours(site.openingHours).replace(/\n/g, '; ')}).`]);
   }
 
-  let { value, factors, category } = baseline(site, city, date);
+  let { value, factors, category } = baseline(site, date);
   let confidence = 'gering';
 
   // Parkhäuser mit Echtzeitdaten in der Nähe: weichen sie gerade vom Üblichen ab?
@@ -288,11 +366,14 @@ function estimate(site, city, date, all, liveAnomalies) {
   if (near.length) {
     const weights = near.map((e) => 1 / Math.max(e.d, 150));
     const anomaly = near.reduce((s, e, i) => s + e.anomaly * weights[i], 0) / weights.reduce((a, b) => a + b, 0);
-    const applied = 0.6 * clamp(anomaly, -0.2, 0.2);
+    // Nachts stehen in Parkhäusern oft Dauerparker – Abweichungen dann nur schwach übertragen.
+    const hour = berlinParts(date).hour;
+    const night = hour < 7 || hour >= 22;
+    const applied = (night ? 0.2 : 0.6) * clamp(anomaly, -0.2, 0.2);
     value += applied;
-    confidence = 'mittel';
+    confidence = night ? 'gering' : 'mittel';
     const names = near.slice(0, 3).map((e) => e.site.displayName).join(', ');
-    factors.push(deviationText(anomaly, applied, `Parkhäuser mit Echtzeitdaten in der Nähe (${names})`));
+    factors.push(deviationText(anomaly, applied, `Parkhäuser mit Echtzeitdaten in der Nähe (${names})`) + (night ? ' Nachts schwächer gewichtet (Dauerparker).' : ''));
     const full = near.find((e) => e.d < 400 && (e.site.freeSpaces ?? 99) <= 10);
     if (full) {
       value += 0.06;
@@ -302,7 +383,7 @@ function estimate(site, city, date, all, liveAnomalies) {
     const anomaly = liveAnomalies.reduce((s, e) => s + e.anomaly, 0) / liveAnomalies.length;
     const applied = 0.4 * clamp(anomaly, -0.2, 0.2);
     value += applied;
-    factors.push(deviationText(anomaly, applied, 'Stadtweit: Parkhäuser mit Echtzeitdaten'));
+    factors.push(deviationText(anomaly, applied, 'Im Suchgebiet: Parkhäuser mit Echtzeitdaten'));
   } else {
     factors.push('Keine Parkhäuser mit Echtzeitdaten in der Nähe, an denen sich die Schätzung orientieren könnte.');
   }
@@ -322,20 +403,26 @@ function estimate(site, city, date, all, liveAnomalies) {
       if (ratio <= 0.85) { value += 0.07; factors.push(`Günstiger als Parkhäuser in der Nähe (${compare}) – vermutlich voller: +7 Prozentpunkte.`); }
       else if (ratio >= 1.15) { value -= 0.07; factors.push(`Teurer als Parkhäuser in der Nähe (${compare}) – vermutlich leerer: −7 Prozentpunkte.`); }
       else factors.push(`Preis ähnlich wie in der Umgebung (${compare}).`);
-    }
+    } else factors.push(`Preis: ca. ${euro(price)} pro Stunde (keine Vergleichspreise in der Nähe).`);
   }
 
-  if (cap && cap < 100) factors.push(`Kleine Anlage (${cap} Plätze) – schon wenige Autos ändern die Belegung stark.`);
+  if (site.capacityEstimated && cap) factors.push(`Kapazität unbekannt – aus Grundfläche und Etagen geschätzt: ca. ${cap} Plätze.`);
+  else if (cap && cap < 100) factors.push(`Kleine Anlage (${cap} Plätze) – schon wenige Autos ändern die Belegung stark.`);
+  if (!site.ctx) factors.push('Keine Umgebungsdaten aus OpenStreetMap verfügbar.');
 
   return makeEstimate(clamp(value, 0.03, 0.97), cap, false, confidence, factors);
 }
 
-/** Schätzungen für alle Parkhäuser ohne aktuelle Echtzeitdaten, als Map id → Schätzung. */
-export function estimateAll(sites, city, date = new Date()) {
+/**
+ * Schätzungen für alle Parkhäuser ohne aktuelle Echtzeitdaten, als Map id → Schätzung.
+ * stateCode: Bundesland-Kürzel (z. B. „BW“) für Feiertage und Schulferien.
+ */
+export function estimateAll(sites, stateCode, date = new Date()) {
+  currentState = stateCode || null;
   const liveAnomalies = sites
     .filter((s) => s.isLive && !s.isClosed && s.occupancy != null)
-    .map((s) => ({ site: s, anomaly: s.occupancy - baseline(s, city, date).value }));
+    .map((s) => ({ site: s, anomaly: s.occupancy - baseline(s, date).value }));
   const result = new Map();
-  for (const s of sites) if (!s.isLive) result.set(s.id, estimate(s, city, date, sites, liveAnomalies));
+  for (const s of sites) if (!s.isLive) result.set(s.id, estimate(s, date, sites, liveAnomalies));
   return result;
 }
