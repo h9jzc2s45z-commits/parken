@@ -85,12 +85,16 @@ main { max-width: 720px; margin: 0 auto; }
 .error { color: var(--high); }
 .section-title { margin: 18px 4px 8px; font-size: 14px; font-weight: 600; color: var(--muted); }
 .card { background: var(--card); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); }
-.row {
-  display: block; width: 100%; text-align: left; border: 0; background: none; cursor: pointer;
-  padding: 14px 16px 14px; border-top: 1px solid var(--line);
-}
+.row { padding: 14px 16px 12px; border-top: 1px solid var(--line); }
 .row:first-child { border-top: 0; }
-.row:active { background: var(--line); }
+.row-open { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; color: inherit; }
+.row-open:active { opacity: .6; }
+.row-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; min-height: 30px; }
+.times { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nav-chip {
+  flex: none; display: inline-flex; align-items: center; padding: 6px 14px; border-radius: 999px;
+  background: var(--accent); color: #fff; font-weight: 600; font-size: 14px; text-decoration: none;
+}
 .row-main { display: flex; gap: 12px; align-items: flex-start; }
 .row-text { flex: 1; min-width: 0; }
 .name { font-weight: 600; font-size: 17px; overflow-wrap: anywhere; }
@@ -235,3 +239,31 @@ dialog.search-sheet {
 .search-sub { display: block; font-size: 13px; color: var(--muted); }
 .search-status { color: var(--muted); text-align: center; padding: 18px 0; }
 .search-credit { color: var(--muted); font-size: 11px; text-align: center; margin-top: 18px; }
+
+/* ---------- Weg / Navigation ---------- */
+.route-box { padding: 12px 14px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow); display: grid; gap: 8px; }
+.step { display: flex; gap: 10px; align-items: flex-start; margin-top: 4px; }
+.step-icon { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--bg); font-size: 16px; }
+.step-title { font-weight: 600; }
+.step-links { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.step-links .btn { padding: 10px 8px; font-size: 15px; }
+.navapp { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.seg { display: inline-flex; background: var(--bg); border-radius: 10px; padding: 2px; }
+.seg button { border: 0; background: none; padding: 5px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
+.trip {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0;
+  padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--low) 14%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--low) 40%, transparent);
+}
+.trip-text { display: grid; gap: 2px; font-size: 14px; min-width: 0; }
+.trip-actions { display: flex; align-items: center; gap: 8px; }
+.trip .nav-chip { background: var(--low); }
+.trip-close { border: 0; background: none; font-size: 22px; line-height: 1; color: var(--muted); cursor: pointer; padding: 4px; }
+.dest { display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+.dest-label {
+  max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 4px;
+  padding: 3px 8px; border-radius: 8px; background: #e5322d; color: #fff; font: 700 12px/1.2 -apple-system, BlinkMacSystemFont, sans-serif;
+  box-shadow: 0 1px 4px rgba(0,0,0,.3);
+}
+.dest-pin { width: 16px; height: 16px; border-radius: 50%; background: #e5322d; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); }

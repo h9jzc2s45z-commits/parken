@@ -5,6 +5,7 @@ import {
 import { clamp } from './geo.js';
 import { estimateAll, percent } from './estimator.js';
 import { stateCode, loadSchoolHolidays, schoolHolidaysLoaded } from './holidays.js';
+import { times as routeTimes, walkFallback, route as fetchRoute, formatMinutes } from './routing.js';
 
 const REFRESH_MS = 3 * 60 * 1000;
 
@@ -22,7 +23,7 @@ const LIVE_CITIES = [
   ['Dresden', 51.0504, 13.7373, 'Sachsen', 5000],
   ['Magdeburg', 52.1205, 11.6276, 'Sachsen-Anhalt', 4000],
   ['Kaiserslautern', 49.4447, 7.7690, 'Rheinland-Pfalz', 3000],
-].map(([name, lat, lon, st, radius]) => ({ name, label: st, state: st, lat, lon, radius }));
+].map(([name, lat, lon, st, radius]) => ({ name, label: st, state: st, lat, lon, radius, kind: 'area' }));
 
 // ---------- Zustand ----------
 
@@ -56,18 +57,107 @@ const state = {
   error: null,
   location: null,
   requestId: 0,
+  drive: new Map(), walk: new Map(), timesKey: null, // Fahrzeit ab Standort / Fußweg zum Ziel je Parkhaus
+  route: null,
+  navApp: store.get('navApp', /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? 'apple' : 'google'),
 };
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const placeKey = (p) => `${p.lat.toFixed(4)},${p.lon.toFixed(4)},${p.radius}`;
 const placeTitle = (p) => p.title || p.name;
+/** Ziel (Geschäft, Club, Adresse …) statt Stadt/Gebiet: dann zählen Entfernung und Fußweg ab dem Ziel. */
+const isDestination = (p = state.place) => p.kind === 'poi';
 
 // ---------- Laden ----------
 
 function recompute() {
   state.sites = combine(state.place, state.realtime, state.osm);
   state.estimates = estimateAll(state.sites, stateCode(state.place.state));
+  updateTimes();
+}
+
+// ---------- Fahr- und Gehzeiten ----------
+
+let timesBusy = false, timesAgain = false;
+
+async function updateTimes() {
+  const place = state.place, loc = state.location;
+  const ctxKey = `${placeKey(place)}|${loc ? `${loc.lat.toFixed(3)},${loc.lon.toFixed(3)}` : '-'}`;
+  if (state.timesKey !== ctxKey) {
+    if (state.timesKey?.split('|')[0] !== ctxKey.split('|')[0]) state.walk = new Map();
+    state.drive = new Map();
+    state.timesKey = ctxKey;
+  }
+  const needWalk = isDestination(place) ? state.sites.filter((s) => !state.walk.has(s.id) && distanceMeters(s, place) < 3000) : [];
+  const needDrive = loc && distanceMeters(loc, place) < 400000 ? state.sites.filter((s) => !state.drive.has(s.id)) : [];
+  if (!needWalk.length && !needDrive.length) return;
+  if (timesBusy) { timesAgain = true; return; }
+  timesBusy = true;
+  try {
+    const [w, d] = await Promise.allSettled([
+      needWalk.length ? routeTimes('foot', place, needWalk, 'to') : new Map(),
+      needDrive.length ? routeTimes('car', loc, needDrive, 'from') : new Map(),
+    ]);
+    if (state.timesKey !== ctxKey) return;
+    for (const s of needWalk) state.walk.set(s.id, (w.status === 'fulfilled' && w.value.get(s.id)) || walkFallback(s, place));
+    for (const s of needDrive) state.drive.set(s.id, (d.status === 'fulfilled' && d.value.get(s.id)) || null);
+    render();
+  } finally {
+    timesBusy = false;
+    if (timesAgain) { timesAgain = false; updateTimes(); }
+  }
+}
+
+/** Gesamtzeit Fahrt + Fußweg in Sekunden (fehlende Teile zählen nicht), null wenn nichts bekannt. */
+function totalSeconds(site) {
+  const d = state.drive.get(site.id), w = isDestination() ? state.walk.get(site.id) : null;
+  if (!d && !w) return null;
+  return (d?.s ?? 0) + (w?.s ?? 0);
+}
+
+// ---------- Navigation (Übergabe an Apple Karten / Google Maps) ----------
+
+const driveUrl = (site, app = state.navApp) => (app === 'google'
+  ? `https://www.google.com/maps/dir/?api=1&destination=${site.lat},${site.lon}&travelmode=driving&dir_action=navigate`
+  : `https://maps.apple.com/?daddr=${site.lat},${site.lon}&dirflg=d&q=${encodeURIComponent(site.displayName)}`);
+// Fußweg ab dem aktuellen Standort – nach dem Parken also ab dem Parkhaus.
+const walkUrl = (to, app = state.navApp) => (app === 'google'
+  ? `https://www.google.com/maps/dir/?api=1&destination=${to.lat},${to.lon}&travelmode=walking&dir_action=navigate`
+  : `https://maps.apple.com/?daddr=${to.lat},${to.lon}&dirflg=w&q=${encodeURIComponent(to.name)}`);
+
+const TRIP_MS = 4 * 60 * 60 * 1000;
+
+/** Merkt sich Parkhaus + Ziel, damit nach dem Parken der Fußweg oben angeboten wird. */
+function startTrip(siteId) {
+  const site = state.sites.find((s) => s.id === siteId);
+  if (!site || !isDestination()) return;
+  const p = state.place;
+  store.set('trip', JSON.stringify({
+    site: { name: site.displayName, lat: site.lat, lon: site.lon },
+    dest: { name: p.name, lat: p.lat, lon: p.lon },
+    walk: state.walk.get(site.id) || walkFallback(site, p), t: Date.now(),
+  }));
+  setTimeout(render, 300);
+}
+
+function activeTrip() {
+  const trip = store.json('trip', null);
+  return trip && Date.now() - trip.t < TRIP_MS ? trip : null;
+}
+
+function tripBanner() {
+  const trip = activeTrip();
+  if (!trip) return '';
+  const w = trip.walk;
+  return `<div class="trip">
+    <div class="trip-text"><strong>Nach dem Parken</strong>
+      <span>🚶 Fußweg von ${esc(trip.site.name)} zu ${esc(trip.dest.name)}: ${w.rough ? 'ca. ' : ''}${formatMinutes(w.s)} (${formatDistance(w.m)})</span></div>
+    <div class="trip-actions">
+      <a class="nav-chip" href="${esc(walkUrl(trip.dest))}" target="_blank" rel="noopener" data-trip-walk>Zu Fuß navigieren</a>
+      <button class="trip-close" data-trip-close aria-label="Hinweis schließen">×</button>
+    </div>
+  </div>`;
 }
 
 /** OSM-Parkhäuser und Umgebung: aus dem Zwischenspeicher oder im Hintergrund laden. */
@@ -125,7 +215,9 @@ function setPlace(place) {
   state.estimates = new Map();
   state.lastFetch = null;
   state.error = null;
+  state.route = null;
   mapPlaceKey = null;
+  if (isDestination(place) && !state.location) requestLocation();
   window.scrollTo(0, 0);
   refresh();
 }
@@ -148,6 +240,7 @@ const effectiveFree = (s) => s.freeSpaces ?? state.estimates.get(s.id)?.freeSpac
 /** Bezugspunkt für Entfernungen: eigener Standort, wenn er im Suchgebiet liegt, sonst der gesuchte Ort. */
 function reference() {
   const p = state.place;
+  if (isDestination(p)) return p;
   if (state.location && distanceMeters(state.location, p) < p.radius + 15000) return state.location;
   return p;
 }
@@ -158,6 +251,10 @@ function sorted(sites) {
   const list = [...sites];
   if (state.sort === 'name') return list.sort(byName);
   if (state.sort === 'distance') return list.sort((a, b) => distanceOf(a) - distanceOf(b));
+  if (state.sort === 'time') {
+    const t = (s) => totalSeconds(s) ?? 1e9 + distanceOf(s);
+    return list.sort((a, b) => t(a) - t(b) || byName(a, b));
+  }
   return list.sort((a, b) => effectiveFree(b) - effectiveFree(a) || byName(a, b));
 }
 
@@ -200,6 +297,7 @@ function footer() {
   const lines = ['mobidata', 'hamburg', 'parkendd', 'osm'].filter((k) => used.has(k)).map((k) => SOURCES[k]);
   const st = stateCode(state.place.state);
   if (st && schoolHolidaysLoaded(st)) lines.push('Schulferien: OpenHolidays API');
+  if (state.drive.size || state.walk.size) lines.push('Fahr- und Gehzeiten: OSRM (FOSSGIS, routing.openstreetmap.de), ohne Verkehrslage');
   lines.push('Werte mit ≈ sind eigene Schätzungen.');
   return `<div class="footer">
     ${state.lastFetch ? `<p>Abgerufen ${state.lastFetch.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr · aktualisiert alle 3 Min.</p>` : ''}
@@ -209,24 +307,39 @@ function footer() {
 
 // ---------- Liste ----------
 
+function timesText(site) {
+  const d = state.drive.get(site.id), w = isDestination() ? state.walk.get(site.id) : null;
+  return [d ? `🚗 ${formatMinutes(d.s)}` : null, w ? `🚶 ${w.rough ? 'ca. ' : ''}${formatMinutes(w.s)}` : null].filter(Boolean).join(' · ');
+}
+
 function row(site) {
   const est = site.isLive ? null : state.estimates.get(site.id);
-  const sub = [site.typeLabel, formatDistance(distanceOf(site))].filter(Boolean).join(' · ');
+  const dist = formatDistance(distanceOf(site));
+  const sub = [site.typeLabel, isDestination() ? `${dist} zum Ziel` : dist].filter(Boolean).join(' · ');
   const meta = site.isLive || !est ? `<div class="meta">${esc(formatStand(site.isLive ? site.updated : null))}</div>` : badge;
-  return `<button class="row" data-id="${esc(site.id)}">
-    <div class="row-main">
-      <div class="row-text"><div class="name">${esc(site.displayName)}</div><div class="sub">${esc(sub)}</div>${meta}</div>
-      <div class="free">${freeBlock(site)}</div>
+  return `<div class="row">
+    <button class="row-open" data-id="${esc(site.id)}">
+      <div class="row-main">
+        <div class="row-text"><div class="name">${esc(site.displayName)}</div><div class="sub">${esc(sub)}</div>${meta}</div>
+        <div class="free">${freeBlock(site)}</div>
+      </div>
+      ${barBlock(site)}
+    </button>
+    <div class="row-foot">
+      <span class="times">${esc(timesText(site))}</span>
+      <a class="nav-chip" href="${esc(driveUrl(site))}" target="_blank" rel="noopener" data-nav="${esc(site.id)}">Navigieren</a>
     </div>
-    ${barBlock(site)}
-  </button>`;
+  </div>`;
 }
 
 function renderList() {
   const p = state.place;
   const parts = [];
   const km = (p.radius / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 });
-  parts.push(`<p class="summary">${esc(p.isLocation ? 'Rund um deinen Standort' : [p.name, p.label].filter(Boolean).join(' · '))} · Umkreis ${km} km</p>`);
+  const where = p.isLocation ? 'Rund um deinen Standort' : isDestination(p) ? `Ziel: ${[p.name, p.label].filter(Boolean).join(', ')}` : [p.name, p.label].filter(Boolean).join(' · ');
+  parts.push(tripBanner());
+  parts.push(`<p class="summary">${esc(where)} · Umkreis ${km} km</p>`);
+  if (isDestination(p) && !state.location) parts.push('<div class="notice">ⓘ <span>Gib deinen Standort frei, um die Fahrzeit zu jedem Parkhaus zu sehen.</span></div>');
   if (state.error) parts.push(`<div class="error">⚠︎ ${esc(state.error)}</div>`);
   if (state.failed.length) parts.push(`<div class="notice">ⓘ <span>Gerade nicht erreichbar: ${esc(state.failed.join(', '))}.</span></div>`);
   if (state.osmStatus === 'loading') {
@@ -259,13 +372,17 @@ function renderList() {
 }
 
 $('#list-view').addEventListener('click', (e) => {
-  const btn = e.target.closest('.row');
+  const nav = e.target.closest('[data-nav]');
+  if (nav) { startTrip(nav.dataset.nav); return; }
+  if (e.target.closest('[data-trip-close]')) { store.set('trip', 'null'); render(); return; }
+  if (e.target.closest('[data-trip-walk]')) { setTimeout(() => { store.set('trip', 'null'); render(); }, 500); return; }
+  const btn = e.target.closest('.row-open');
   if (btn) openDetail(btn.dataset.id);
 });
 
 // ---------- Karte ----------
 
-let map = null, markers = [], meMarker = null, mapPlaceKey = null;
+let map = null, markers = [], meMarker = null, destMarker = null, mapPlaceKey = null;
 
 // Kostenlose Vektorkarte von OpenFreeMap (ohne API-Schlüssel), folgt dem Hell-/Dunkelmodus.
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -285,7 +402,46 @@ function ensureMap() {
   }), 'bottom-left');
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
   mapPlaceKey = placeKey(state.place);
-  darkQuery.addEventListener?.('change', () => map.setStyle(mapStyle()));
+  darkQuery.addEventListener?.('change', () => { map.setStyle(mapStyle()); map.once('idle', drawRoute); });
+}
+
+/** Route als Linien: Fahrt (blau) und Fußweg (grün gepunktet). */
+function drawRoute() {
+  if (!map) return;
+  const apply = () => {
+    const layers = [['route-drive', state.route?.drive, '#0a84ff', null], ['route-walk', state.route?.walk, '#1f9d4c', [0.1, 1.8]]];
+    for (const [id, coords, color, dash] of layers) {
+      const data = coords?.length > 1
+        ? { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } }
+        : { type: 'FeatureCollection', features: [] };
+      if (map.getSource(id)) { map.getSource(id).setData(data); continue; }
+      map.addSource(id, { type: 'geojson', data });
+      map.addLayer({
+        id, type: 'line', source: id, layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': color, 'line-width': dash ? 5 : 6, 'line-opacity': 0.9, ...(dash ? { 'line-dasharray': dash } : {}) },
+      });
+    }
+  };
+  if (map.isStyleLoaded()) apply(); else map.once('idle', apply);
+}
+
+async function showRoute(site) {
+  const route = { siteId: site.id, drive: null, walk: null };
+  state.route = route;
+  const [d, w] = await Promise.allSettled([
+    state.location ? fetchRoute('car', state.location, site) : null,
+    isDestination() ? fetchRoute('foot', site, state.place) : null,
+  ]);
+  if (state.route !== route) return;
+  route.drive = d.value?.coords || null;
+  route.walk = w.value?.coords || null;
+  drawRoute();
+  const pts = [[site.lon, site.lat], ...(route.drive || []), ...(route.walk || [])];
+  if (isDestination()) pts.push([state.place.lon, state.place.lat]);
+  if (map && pts.length > 1) {
+    const lons = pts.map((p) => p[0]), lats = pts.map((p) => p[1]);
+    map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 70, maxZoom: 17, duration: 600 });
+  }
 }
 
 function renderMap() {
@@ -313,6 +469,17 @@ function renderMap() {
     el.addEventListener('click', (e) => { e.stopPropagation(); openDetail(site.id); });
     markers.push(new maplibregl.Marker({ element: el }).setLngLat([site.lon, site.lat]).addTo(map));
   }
+  if (isDestination()) {
+    const pos = [state.place.lon, state.place.lat];
+    if (!destMarker) {
+      const el = document.createElement('div');
+      el.className = 'dest';
+      destMarker = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat(pos).addTo(map);
+    }
+    destMarker.setLngLat(pos);
+    destMarker.getElement().innerHTML = `<span class="dest-label">${esc(state.place.name)}</span><span class="dest-pin"></span>`;
+  } else if (destMarker) { destMarker.remove(); destMarker = null; }
+  if (!state.route || !state.sites.some((s) => s.id === state.route.siteId)) { if (state.route) { state.route = null; } drawRoute(); }
   if (state.location) {
     const pos = [state.location.lon, state.location.lat];
     if (!meMarker) {
@@ -334,6 +501,7 @@ function requestLocation(then, fail) {
     (pos) => {
       state.location = { lat: pos.coords.latitude, lon: pos.coords.longitude };
       render();
+      updateTimes();
       then?.();
     },
     () => fail?.(),
@@ -344,6 +512,7 @@ function requestLocation(then, fail) {
 // ---------- Suche ----------
 
 const PHOTON = 'https://photon.komoot.io';
+const GENERIC_WORDS = /(?<![\p{L}])(club|klub|bar|disco|diskothek|restaurant|café|cafe|kneipe|hotel|kino|theater|laden|geschäft|kaufhaus|shop|lokal)(?![\p{L}])/giu;
 const searchDlg = $('#search');
 const searchInput = $('#search-input');
 const searchResults = $('#search-results');
@@ -362,25 +531,25 @@ function placeFromPhoton(f) {
     radius = Math.round(clamp(0.25 * Math.min(wm, hm), 1500, 5000) / 100) * 100;
   }
   if (p.type === 'county') radius = 5000;
-  const name = [p.name || p.street, p.housenumber].filter(Boolean).join(' ') || p.city;
+  const name = p.name || [p.street, p.housenumber].filter(Boolean).join(' ') || p.city;
   const town = p.city || p.district;
   const label = isArea
     ? [p.county && p.county !== p.name ? p.county : null, p.state].filter(Boolean).join(', ')
     : [[p.postcode, town].filter(Boolean).join(' '), p.state].filter(Boolean).join(', ');
-  return { name, title: isArea ? name : (town || name), label, state: p.state || null, lat, lon, radius, kind: p.osm_key };
+  return { name, title: isArea ? name : (town || name), label, state: p.state || null, lat, lon, radius, kind: isArea ? 'area' : 'poi', _key: p.osm_key };
 }
 
 /** Verwaltungsgrenze + gleichnamiger Ortsmittelpunkt → ein Eintrag mit dem Mittelpunkt (Stadtzentrum). */
 function mergeAreas(items) {
   const out = [];
   for (const it of items) {
-    if (it.kind === 'boundary') {
-      const node = items.find((o) => o.kind === 'place' && o.name === it.name && distanceMeters(o, it) < 15000);
+    if (it._key === 'boundary') {
+      const node = items.find((o) => o._key === 'place' && o.name === it.name && distanceMeters(o, it) < 15000);
       if (node) { node.radius = Math.max(node.radius, it.radius); continue; }
     }
     out.push(it);
   }
-  return out.map(({ kind, ...rest }) => rest);
+  return out.map(({ _key, ...rest }) => rest);
 }
 
 function searchRow(p, i, icon = '📍') {
@@ -411,10 +580,17 @@ async function runSearch(q) {
   searchCtl?.abort();
   searchCtl = new AbortController();
   try {
-    const url = `${PHOTON}/api/?q=${encodeURIComponent(q)}&lang=de&limit=15&bbox=5.86,47.27,15.05,55.06`;
-    const res = await fetch(url, { signal: searchCtl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
+    // Gattungswörter („Club“, „Bar“ …) verwirren die Suche oft – zusätzlich ohne sie suchen.
+    const variant = q.replace(GENERIC_WORDS, ' ').replace(/\s+/g, ' ').trim();
+    const queries = variant.length >= 2 && variant !== q ? [variant, q] : [q];
+    const bias = state.location || state.place;
+    const jsons = await Promise.all(queries.map(async (x) => {
+      const url = `${PHOTON}/api/?q=${encodeURIComponent(x)}&lang=de&limit=12&bbox=5.86,47.27,15.05,55.06&lat=${bias.lat.toFixed(4)}&lon=${bias.lon.toFixed(4)}`;
+      const res = await fetch(url, { signal: searchCtl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }));
+    const json = { features: jsons.flatMap((j) => j.features || []) };
     const seen = new Set();
     searchItems = mergeAreas((json.features || []).map(placeFromPhoton).filter(Boolean)).filter((p) => {
       const k = `${p.name}|${p.label}`;
@@ -459,7 +635,7 @@ searchResults.addEventListener('click', (e) => {
       let props = {};
       try { props = (await (await fetch(`${PHOTON}/reverse?lat=${lat}&lon=${lon}&lang=de`)).json()).features?.[0]?.properties || {}; } catch { /* ohne Ortsnamen */ }
       searchDlg.close();
-      setPlace({ name: 'Mein Standort', title: props.city || props.name || 'meinem Standort', label: props.city || null, state: props.state || null, lat, lon, radius: 2000, isLocation: true });
+      setPlace({ name: 'Mein Standort', title: props.city || props.name || 'meinem Standort', label: props.city || null, state: props.state || null, lat, lon, radius: 2000, isLocation: true, kind: 'location' });
     }, () => { loc.querySelector('.search-sub').textContent = 'Standort nicht verfügbar – bitte Freigabe prüfen.'; });
     return;
   }
@@ -489,13 +665,55 @@ function infoRow(k, v) {
   return `<div class="info-row"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`;
 }
 
+/** „Dein Weg“: Etappe 1 Fahrt zum Parkhaus, Etappe 2 Fußweg zum Ziel – je mit Übergabe an die Navi-App. */
+function routeSection(site) {
+  const d = state.drive.get(site.id);
+  const dest = isDestination() ? state.place : null;
+  const w = dest ? state.walk.get(site.id) : null;
+  const link = (href, label, cls, attrs = '') => `<a class="btn ${cls}" href="${esc(href)}" target="_blank" rel="noopener" ${attrs}>${label}</a>`;
+  const driveInfo = d ? `ca. ${formatMinutes(d.s)} · ${formatDistance(d.m)} ab deinem Standort (ohne Verkehrslage)`
+    : state.location ? (state.drive.has(site.id) ? 'Fahrzeit nicht verfügbar' : 'Fahrzeit wird berechnet …')
+      : 'Standort freigeben, um die Fahrzeit zu sehen';
+  const navAttr = `data-nav="${esc(site.id)}"`;
+  const steps = [`
+    <div class="step"><span class="step-icon" aria-hidden="true">🚗</span>
+      <div><div class="step-title">${dest ? '1. ' : ''}Fahrt zum Parkhaus</div><div class="small">${esc(driveInfo)}</div></div></div>
+    <div class="step-links">
+      ${link(driveUrl(site, 'apple'), 'Apple Karten', state.navApp === 'apple' ? 'primary' : 'secondary', navAttr)}
+      ${link(driveUrl(site, 'google'), 'Google Maps', state.navApp === 'google' ? 'primary' : 'secondary', navAttr)}
+    </div>`];
+  if (dest) {
+    const walkInfo = w ? `ca. ${formatMinutes(w.s)} · ${formatDistance(w.m)}` : 'Gehzeit wird berechnet …';
+    steps.push(`
+    <div class="step"><span class="step-icon" aria-hidden="true">🚶</span>
+      <div><div class="step-title">2. Fußweg zu ${esc(dest.name)}</div><div class="small">${esc(walkInfo)} – nach dem Parken starten, dann führt die Navi-App ab dem Parkhaus.</div></div></div>
+    <div class="step-links">
+      ${link(walkUrl(dest, 'apple'), 'Apple Karten', 'secondary')}
+      ${link(walkUrl(dest, 'google'), 'Google Maps', 'secondary')}
+    </div>`);
+  }
+  const total = totalSeconds(site);
+  const totalLine = dest && d && w ? `<p class="small" style="margin:4px 0 0">Gesamt ca. ${formatMinutes(total)} plus Einparken. Der Fußweg erscheint nach dem Losfahren auch oben in der Liste.</p>` : '';
+  return `<div class="route-box">
+    <div class="label" style="margin-top:0">Dein Weg</div>
+    ${steps.join('')}
+    ${totalLine}
+    <button class="btn plain" data-show-map>Route auf der Karte zeigen</button>
+    <div class="navapp"><span class="small">„Navigieren“ in der Liste öffnet:</span>
+      <div class="seg" role="group" aria-label="Navi-App">
+        <button data-navapp="apple" aria-pressed="${state.navApp === 'apple'}">Apple Karten</button>
+        <button data-navapp="google" aria-pressed="${state.navApp === 'google'}">Google Maps</button>
+      </div>
+    </div>
+  </div>`;
+}
+
 function renderDetail() {
   const dlg = $('#detail');
   const site = state.sites.find((s) => s.id === openId);
   if (!site) { if (dlg.open) dlg.close(); return; }
   const est = site.isLive ? null : state.estimates.get(site.id);
-  const appleUrl = `https://maps.apple.com/?daddr=${site.lat},${site.lon}&dirflg=d&q=${encodeURIComponent(site.displayName)}`;
-  const googleUrl = `https://www.google.com/maps/dir/?api=1&destination=${site.lat},${site.lon}&travelmode=driving`;
+  const routeBox = routeSection(site);
 
   const occText = site.isLive && site.occupancy != null ? `Auslastung ${percent(site.occupancy)}`
     : est && !est.closed ? `Geschätzte Auslastung ca. ${percent(est.occupancy)}` : '';
@@ -534,12 +752,8 @@ function renderDetail() {
         ${barBlock(site)}
         ${occText ? `<div class="small" style="margin-top:6px">${occText}</div>` : ''}
       </div>
+      ${routeBox}
       ${estBox}
-      <div class="nav-btns">
-        <a class="btn primary" href="${appleUrl}" target="_blank" rel="noopener">Route in Apple Karten</a>
-        <a class="btn secondary" href="${googleUrl}" target="_blank" rel="noopener">Route in Google Maps</a>
-        <button class="btn plain" data-show-map>Auf der Karte zeigen</button>
-      </div>
       <div class="info">${info.join('')}</div>
       ${footer()}
     </div>`;
@@ -548,11 +762,18 @@ function renderDetail() {
 $('#detail').addEventListener('click', (e) => {
   const dlg = $('#detail');
   if (e.target === dlg || e.target.closest('[data-close]')) dlg.close();
+  const nav = e.target.closest('[data-nav]');
+  if (nav) startTrip(nav.dataset.nav);
+  const navApp = e.target.closest('[data-navapp]');
+  if (navApp) { state.navApp = navApp.dataset.navapp; store.set('navApp', state.navApp); render(); }
   if (e.target.closest('[data-show-map]')) {
     const site = state.sites.find((s) => s.id === openId);
     dlg.close();
     setTab('map');
-    if (site && map) map.jumpTo({ center: [site.lon, site.lat], zoom: 17 });
+    if (site && map) {
+      map.jumpTo({ center: [site.lon, site.lat], zoom: 16 });
+      showRoute(site);
+    }
   }
 });
 $('#detail').addEventListener('close', () => { openId = null; });
@@ -620,6 +841,7 @@ function render() {
 
 updateTopHeight();
 refresh();
+navigator.permissions?.query({ name: 'geolocation' }).then((r) => { if (r.state === 'granted') requestLocation(); }).catch(() => {});
 scheduleRefresh();
 if (state.sort === 'distance') requestLocation();
 
