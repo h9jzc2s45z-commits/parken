@@ -4,6 +4,9 @@
 
 import { clamp, distanceMeters, gridIndex, cache } from './geo.js';
 import { loadOSM, cachedOSM, contextFor } from './osm.js';
+import { PRICES, PRICES_CHECKED } from './prices.js';
+
+export { PRICES_CHECKED };
 
 export { clamp, distanceMeters };
 
@@ -299,11 +302,38 @@ export function combine(place, realtimeRaws, osm, streets = [], now = new Date()
       raws.push(r); index.add(r);
     }
   }
+  applyPrices(raws);
   const places = osm?.places?.length ? osm.places : [];
   return raws.map((r) => {
     r.ctx = r.ctx || contextFor(r, osm);
     return makeSite(r, place, places, now);
   });
+}
+
+/**
+ * Preise und Öffnungszeiten der Betreiber (prices.js) übernehmen: gleiche Art, bis 100 m entfernt und
+ * mit gemeinsamem Namensbestandteil – sonst nur, wenn höchstens 50 m entfernt. Betreiberangaben haben Vorrang.
+ */
+const priceIndex = gridIndex(PRICES, 200);
+function applyPrices(raws) {
+  for (const r of raws) {
+    const kind = GROUP[r.type] || 'l';
+    if (kind === 's') continue;
+    const near = priceIndex.near(r, 100).filter((e) => e.g === kind);
+    if (!near.length) continue;
+    const t = tokens(r.name || r.osm_name);
+    const byDist = (a, b) => distanceMeters(r, a) - distanceMeters(r, b);
+    const named = near.filter((e) => distanceMeters(r, e) <= 100 && [...tokens(e.n)].some((w) => t.has(w))).sort(byDist);
+    const e = named[0] || near.filter((x) => distanceMeters(r, x) <= 50).sort(byDist)[0];
+    if (!e) continue;
+    r.fee_description = e.fee;
+    r.has_fee = true;
+    r.fee_mixed = false;
+    if (e.hours) { r.opening_text = e.hours; r.opening_hours = null; }
+    if (e.h) r.max_height = e.h;
+    if (e.closed && !r.has_realtime_data) r.realtime_opening_status = 'CLOSED';
+    r.price_source = { label: e.src.label, url: e.src.url, note: e.note || null };
+  }
 }
 
 /** Parkhaus/Tiefgarage nur mit Parkhaus, Parkplatz nur mit Parkplatz zusammenlegen. */
@@ -361,7 +391,7 @@ export function makeSite(r, place, places = [], now = new Date()) {
     isLive, isClosed, updated, totalCapacity, freeSpaces, occupancy, level,
     feeDescription: r.fee_description || null, hasFee: r.has_fee ?? null, customersOnly: !!r.customers,
     maxHeight: r.max_height || null, openingHours: r.opening_hours || null, openingText: r.opening_text || null,
-    publicUrl: r.public_url || null, operatorName: r.operator_name || null,
+    publicUrl: r.public_url || null, operatorName: r.operator_name || null, priceSource: r.price_source || null,
     isParkAndRide, osmUrl: r.osm_url || null,
     ctx: r.ctx || null,
     group: GROUP[r.type] === 'g' ? 'garage' : GROUP[r.type] === 's' ? 'street' : 'lot',

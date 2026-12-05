@@ -1,9 +1,9 @@
 import {
   DEFAULT_PLACE, REGION, inRegion, SOURCES, SOURCE_LABEL, loadRealtime, loadOSM, cachedOSM, loadStreets, cachedStreets, combine,
-  distanceMeters, formatStand, formatDistance, formatNumber, formatOpeningHours,
+  distanceMeters, formatStand, formatDistance, formatNumber, formatOpeningHours, PRICES_CHECKED,
 } from './data.js';
 import { clamp } from './geo.js';
-import { estimateAll, percent } from './estimator.js';
+import { estimateAll, percent, hourlyPrice } from './estimator.js';
 import { stateCode, loadSchoolHolidays, schoolHolidaysLoaded } from './holidays.js';
 import { times as routeTimes, walkFallback, route as fetchRoute, formatMinutes } from './routing.js';
 
@@ -337,6 +337,7 @@ function footer() {
   if (state.osm) used.add('osm');
   const lines = ['mobidata', 'hamburg', 'parkendd', 'osm'].filter((k) => used.has(k)).map((k) => SOURCES[k]);
   const st = stateCode(state.place.state);
+  if (state.sites.some((s) => s.priceSource)) lines.push(`Preise teils von den Websites der Betreiber und Städte (Stand ${new Date(PRICES_CHECKED).toLocaleDateString('de-DE')})`);
   if (st && schoolHolidaysLoaded(st)) lines.push('Schulferien: OpenHolidays API');
   if (state.drive.size || state.walk.size) lines.push('Fahr- und Gehzeiten: OSRM (FOSSGIS, routing.openstreetmap.de), ohne Verkehrslage');
   lines.push('Werte mit ≈ sind eigene Schätzungen.');
@@ -353,7 +354,8 @@ function timesText(site) {
   return [d ? `🚗 ${formatMinutes(d.s)}` : null, w ? `🚶 ${w.rough ? 'ca. ' : ''}${formatMinutes(w.s)}` : null].filter(Boolean).join(' · ');
 }
 
-const feeText = (s) => (s.feeMixed ? 'teils kostenpflichtig' : s.hasFee == null ? null : s.hasFee ? 'kostenpflichtig' : 'kostenlos');
+const perHour = (s) => { const p = hourlyPrice(s.feeDescription); return p != null && s.hasFee !== false ? `${p.toLocaleString('de-DE', { minimumFractionDigits: 2 })} €/Std.` : null; };
+const feeText = (s) => perHour(s) || (s.feeMixed ? 'teils kostenpflichtig' : s.hasFee == null ? null : s.hasFee ? 'kostenpflichtig' : 'kostenlos');
 
 function row(site) {
   const est = site.isLive ? null : state.estimates.get(site.id);
@@ -926,6 +928,11 @@ function renderDetail() {
   if (site.feeDescription) info.push(infoRow('Gebühren', site.feeDescription));
   else if (site.feeMixed) info.push(infoRow('Gebühren', 'teils kostenpflichtig (Parkschein/Parkuhr)'));
   else if (site.hasFee != null) info.push(infoRow('Gebühren', site.hasFee ? 'kostenpflichtig' : 'kostenlos'));
+  if (site.priceSource) {
+    const ps = site.priceSource;
+    info.push(infoRow('Preise laut', `${ps.label}, abgerufen am ${new Date(PRICES_CHECKED).toLocaleDateString('de-DE')} – vor Ort können andere Preise gelten`));
+    if (ps.note) info.push(infoRow('Hinweis', ps.note));
+  }
   if (site.customersOnly) info.push(infoRow('Zufahrt', site.group === 'lot' ? 'Nur für Kunden während des Einkaufs – sonst drohen Vertragsstrafe oder Abschleppen.' : 'Laut OpenStreetMap nur für Kunden – Parkhäuser von Einkaufszentren stehen aber oft allen offen. Bitte Schild vor Ort beachten.'));
   if (site.maxStay) info.push(infoRow('Höchstparkdauer', formatStay(site.maxStay)));
   if (site.segments) info.push(infoRow('Umfang', `${site.segments} Abschnitt${site.segments > 1 ? 'e' : ''}${site.totalCapacity ? ` mit zusammen ca. ${formatNumber(site.totalCapacity)} Plätzen` : ''}`));
@@ -936,7 +943,8 @@ function renderDetail() {
   info.push(infoRow('Quelle', site.source === 'osm' ? 'OpenStreetMap – nur Lage und Stammdaten, keine Belegung'
     : site.group === 'street' ? `${SOURCE_LABEL[site.source]} – Straßenabschnitte, je Straße zusammengefasst` : SOURCE_LABEL[site.source] || site.source));
   if (site.osmUrl) info.push(`<a href="${esc(site.osmUrl)}" target="_blank" rel="noopener">Eintrag in OpenStreetMap</a>`);
-  if (site.publicUrl) info.push(`<a href="${esc(site.publicUrl)}" target="_blank" rel="noopener">Website des Betreibers</a>`);
+  if (site.priceSource) info.push(`<a href="${esc(site.priceSource.url)}" target="_blank" rel="noopener">Preise bei ${esc(site.priceSource.label)} prüfen</a>`);
+  if (site.publicUrl && site.publicUrl !== site.priceSource?.url) info.push(`<a href="${esc(site.publicUrl)}" target="_blank" rel="noopener">Website des Betreibers</a>`);
 
   dlg.innerHTML = `
     <div class="sheet-head"><h2 id="detail-title">${esc(nameOf(site))}</h2><button class="done" data-close>Fertig</button></div>
