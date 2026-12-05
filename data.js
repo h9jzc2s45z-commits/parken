@@ -333,6 +333,8 @@ function applyPrices(raws) {
     if (e.h) r.max_height = e.h;
     if (e.closed && !r.has_realtime_data) r.realtime_opening_status = 'CLOSED';
     r.price_source = { label: e.src.label, url: e.src.url, note: e.note || null };
+    // Nur „Parkhaus“ o. Ä. als Name: den Namen des Betreibers übernehmen.
+    if (/^(parkhaus|tiefgarage|parkplatz|parkdeck)?$/i.test((r.osm_name || r.name || '').trim())) { r.osm_name = e.n; r.unnamed = false; }
   }
 }
 
@@ -420,7 +422,8 @@ function displayName(r, isParkAndRide, place) {
     const kind = r.type === 'ON_STREET' ? 'Straßenparkplätze' : 'Parkplatz';
     return (isParkAndRide ? `P+R-${kind}` : kind) + (r.address ? ` ${r.address}` : '');
   }
-  for (const prefix of [`${place.name}, `, `${place.name} `, 'Stuttgart, ', 'Stuttgart ']) {
+  const town = place.name.replace(/-/g, ' '); // „Villingen Schwenningen Inselhof“ bei Ort „Villingen-Schwenningen“
+  for (const prefix of [`${place.name}, `, `${place.name} `, `${town} `, 'Stuttgart, ', 'Stuttgart ']) {
     if (name.startsWith(prefix) && name.length > prefix.length + 2) return name.slice(prefix.length).trim();
   }
   return name || 'Parkhaus';

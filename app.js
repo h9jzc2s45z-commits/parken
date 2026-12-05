@@ -830,7 +830,12 @@ function openDetail(id) {
 
 /** ISO-Dauer (PT2H, PT30M) → „2 Std.“ */
 function formatStay(iso) {
-  const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?/.exec(iso || '');
+  // MobiData liefert teils Sekunden (86400) statt ISO-Dauer (PT24H).
+  if (/^\d+$/.test(String(iso))) {
+    const min = Math.round(Number(iso) / 60);
+    return min >= 60 ? `${(min / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 })} Std.` : `${min} Min.`;
+  }
+  const m =/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?/.exec(iso || '');
   if (!m || !(m[1] || m[2] || m[3])) return iso;
   return [m[1] && `${m[1]} Tag${m[1] > 1 ? 'e' : ''}`, m[2] && `${m[2]} Std.`, m[3] && `${m[3]} Min.`].filter(Boolean).join(' ');
 }

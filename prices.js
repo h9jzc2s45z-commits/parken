@@ -7,12 +7,13 @@
 export const PRICES_CHECKED = '2026-12-05';
 
 const PBW = { label: 'PBW Parkraumgesellschaft Baden-Württemberg', url: 'https://www.pbw.de/parken?text=Stuttgart' };
-const PSH = (id, ort = 'Stuttgart') => ({ label: 'Park Service Hüfner', url: `https://www.ps-huefner.de/standort.php?ort=${ort}&id=${id}` });
+const PSH = (id, ort = 'Stuttgart') => ({ label: 'Park Service Hüfner', url: `https://www.ps-huefner.de/standort.php?ort=${encodeURIComponent(ort)}${id ? `&id=${id}` : ''}` });
 const APCOA = (slug) => ({ label: 'APCOA', url: `https://www.apcoa.de/en/park-once/locations/stuttgart/${slug}` });
 const HEIMSCHUTZ = (slug) => ({ label: 'Stuttgarter Heimschutz', url: `https://www.stuttgarter-heimschutz.de/standorte/${slug}/` });
 const CONTIPARK = (slug) => ({ label: 'Contipark', url: `https://www.contipark.de/de/parken/stuttgart/${slug}/` });
 const SIFI = { label: 'Stadt Sindelfingen', url: 'https://www.sindelfingen.de/verkehr-mobilitaet/auto-fahren/parken' };
 
+const DUR = 'durchgehend geöffnet';
 const ABEND_PBW = 'Abend (Mo–Sa 18–6 Uhr): max. 8,00 €; Sonn- und Feiertag: max. 8,00 €';
 
 export const PRICES = [
@@ -105,4 +106,79 @@ export const PRICES = [
     fee: 'Mo–Fr: 30 Min.: 0,50 €; 7–18 Uhr max. 4,50 €; 18–24 Uhr max. 2,00 € · Sa und So: je Std. 0,50 €; 7–18 Uhr max. 1,50 €; 18–24 Uhr max. 2,00 €' },
   { n: 'Parkplatz Floschenstadion', lat: 48.71026, lon: 8.99506, g: 'l', src: SIFI,
     fee: '30 Min.: 0,20 €; 8–18 Uhr max. 1,50 €; Monat 15,00 €' },
+
+  // ---------- Weitere Städte: Park Service Hüfner ----------
+  // Backnang
+  { n: 'Parkhaus Graben', lat: 48.94750, lon: 9.42903, g: 'g', src: PSH(157, 'Backnang'), h: 190,
+    fee: '30 Min.: 1,00 €; 1 Std.: 2,00 €; 2 Std.: 4,00 €; jede weitere Std.: 1,00 €; Tag: max. 10,00 €', hours: 'Mo–Sa 7–21 Uhr, So geschlossen, Ausfahrt nur zu den Öffnungszeiten' },
+  { n: 'Parkhaus Adenauerplatz', lat: 48.94440, lon: 9.43293, g: 'g', src: PSH(179, 'Backnang'), h: 200,
+    fee: '30 Min.: 1,00 €; 1 Std.: 2,00 €; ab der 3. Std. je Std. 1,00 €; Nacht (20–7 Uhr): 30 Min. 0,50 €, je 2 Std. 1,50 €, max. 3,00 €; Tag: max. 10,00 €', hours: DUR },
+  { n: 'Parkhaus Stadtmitte', lat: 48.94705, lon: 9.42793, g: 'g', src: PSH(180, 'Backnang'), h: 190,
+    fee: '30 Min.: 1,00 €; 1 Std.: 2,00 €; ab der 3. Std. je Std. 1,00 €; Nacht (20–7 Uhr): 30 Min. 0,50 €, je 2 Std. 1,50 €, max. 3,00 €; Tag: max. 10,00 €', hours: DUR, note: 'Nachtzugang Grabenstraße 5.' },
+  // Bad Rappenau
+  { n: 'Parkplatz 2.1 RappSoDie', lat: 49.23758, lon: 9.10896, g: 'l', src: PSH(null, 'Bad Rappenau'),
+    fee: '1 Std.: 0,50 € (je angefangene Std.); Tag: max. 8,00 €; Besucher des Solebads RappSoDie parken kostenlos (Ticket an der Kasse entwerten lassen)', hours: DUR },
+  // Bad Urach
+  { n: 'Parkhaus Innenstadt', lat: 48.49403, lon: 9.39869, g: 'g', src: PSH(null, 'Bad Urach'), h: 200,
+    fee: '8–19 Uhr: 1 Std.: 1,00 € (je angefangene Std.); Nacht (19–8 Uhr): pauschal 2,00 €; Tag: max. 6,00 €', hours: 'Mo–Fr 7–21 Uhr, Sa und So 8–21 Uhr, Ausfahrt jederzeit', note: 'Einfahrt über die Gebrüder-Gross-Straße. Aufzug laut Betreiber derzeit außer Betrieb.' },
+  // Esslingen
+  { n: 'Parkhaus Hengstenberg-Areal', lat: 48.74178, lon: 9.28920, g: 'g', src: PSH(182, 'Esslingen'), h: 205,
+    fee: '20 Min.: 0,50 €; 1 Std.: 1,50 €; jede weitere Std.: 1,00 €; Abend (18–22 Uhr): max. 3,00 €; Nacht (22–7 Uhr): max. 2,00 €; Tag: max. 10,00 €', hours: DUR },
+  { n: 'Parkhaus Pliensauturm', lat: 48.73744, lon: 9.30638, g: 'g', src: PSH(202, 'Esslingen'), h: 205,
+    fee: '7–20 Uhr: je angefangene 12 Min. 0,50 € (1 Std.: 2,50 €); Nacht (20–7 Uhr): max. 5,00 €; Tag: max. 15,00 €', hours: DUR },
+  // Kornwestheim
+  { n: 'Tiefgarage Bahnhofsplatz', lat: 48.86301, lon: 9.18148, g: 'g', src: PSH(null, 'Kornwestheim'), h: 210,
+    fee: '1 Std.: 1,50 € (je angefangene Std.); Nacht (19–6 Uhr): max. 4,00 €; Tag: max. 12,00 €', hours: DUR },
+  // Lahr
+  { n: 'Parkhaus Alleestraße / Kino', lat: 48.34035, lon: 7.87446, g: 'g', src: PSH(166, 'Lahr'), h: 210,
+    fee: 'Mo–Sa 6–19 Uhr: 20 Min. frei; 1 Std.: 1,50 €; 2 Std.: 3,00 €; jede weitere Std.: 1,00 €; ab 19 Uhr (Mo–So): je angefangene 2 Std. 1,00 €; Tag: max. 10,00 €', hours: DUR },
+  { n: 'Parkhaus Marktplatz', lat: 48.34055, lon: 7.87188, g: 'g', src: PSH(167, 'Lahr'), h: 210,
+    fee: 'bis 2 Std. je angefangene 15 Min. 0,50 € (1 Std.: 2,00 €); ab der 3. Std. je Std. 1,00 €; Tag: max. 10,00 €', hours: 'Mo–Sa 6:30–23 Uhr, So 10–23 Uhr, Ausfahrt jederzeit' },
+  { n: 'Parkhaus Sparkasse / Walpotenhaus', lat: 48.34020, lon: 7.87081, g: 'g', src: PSH(94, 'Lahr'), h: 200,
+    fee: '20 Min. frei; 1 Std.: 1,50 €; 2 Std.: 3,00 €; jede weitere Std.: 1,00 €; Tag: max. 8,00 €', hours: 'Mo–Sa 7–20 Uhr, So geschlossen, Ausfahrt nur zu den Öffnungszeiten' },
+  // Nürtingen
+  { n: 'Parkhaus Stadtmitte / Stadthalle', lat: 48.62814, lon: 9.33973, g: 'g', src: PSH(null, 'Nürtingen'), h: 200,
+    fee: '7–19 Uhr: 30 Min.: 1,00 €; 1 Std.: 2,00 €; jede weitere 30 Min.: 1,00 €; Nacht (19–7 Uhr): max. 3,50 € (Kulturtarif, nach der Einfahrt am Kassenautomaten vorauszahlbar); Tag: max. 10,00 €', hours: DUR },
+  // Pforzheim
+  { n: 'Parkhaus Bertha-Benz-Halle', lat: 48.89327, lon: 8.69839, g: 'g', src: PSH(107, 'Pforzheim'), h: 200,
+    fee: 'Mo–Sa 6–19 Uhr: 30 Min. frei; 1 Std.: 0,80 €; bis 2 Std. je angefangene 15 Min. 0,40 €; danach je Std. 1,60 €; Nacht (Mo–Sa 19–6 Uhr): max. 2,50 €; Sonn- und Feiertag: pauschal 2,50 €; Tag: max. 12,00 €', hours: 'Mo–Fr 6–24 Uhr, Sa und So 8–24 Uhr, Ausfahrt jederzeit', note: 'Nachtzugang Ecke Kiehnlestraße/Poststraße.' },
+  { n: 'Parkhaus Stadttheater', lat: 48.88954, lon: 8.70094, g: 'g', src: PSH(71, 'Pforzheim'), h: 200,
+    fee: 'Mo–Sa 6–19 Uhr: 30 Min. frei; 1 Std.: 2,00 €; 2 Std.: 4,00 €; jede weitere Std.: 2,00 €; Nacht (19–6 Uhr): max. 3,00 €; Sonn- und Feiertag: max. 3,00 €; Tag: max. 15,00 €', hours: DUR, note: 'Nachttarif ab Einfahrt 18 Uhr an Kasse 7 und 8 vorauszahlbar; zwischen 18 und 19 Uhr gilt der Tagtarif.' },
+  { n: 'Parkhaus am Bahnhof', lat: 48.89301, lon: 8.70548, g: 'g', src: PSH(73, 'Pforzheim'), h: 210,
+    fee: '6–19 Uhr: 30 Min.: 0,90 €; 1 Std.: 1,80 €; jede weitere Std.: 1,80 €; Nacht (19–6 Uhr): max. 1,50 €; Sonn- und Feiertag: max. 1,50 €; Tag: max. 10,00 €', hours: DUR },
+  { n: 'Parkhaus Alfons-Kern-Schule', lat: 48.89074, lon: 8.70572, g: 'g', src: PSH(74, 'Pforzheim'), h: 200,
+    fee: '6–19 Uhr: 30 Min.: 0,90 €; 1 Std.: 1,80 €; jede weitere Std.: 1,80 €; Nacht (19–6 Uhr): max. 1,50 €; Sonn- und Feiertag: max. 3,00 €; Tag: max. 10,00 €', hours: 'Mo–So 7–22 Uhr, Ausfahrt jederzeit' },
+  { n: 'Parkhaus Marktplatz', lat: 48.89036, lon: 8.70167, g: 'g', src: PSH(91, 'Pforzheim'), h: 200,
+    fee: 'Mo–Sa 6–19 Uhr: 30 Min. frei; 1 Std.: 2,00 €; 2 Std.: 4,00 €; jede weitere Std.: 2,00 €; Nacht (19–6 Uhr): max. 3,00 €; Sonn- und Feiertag: max. 3,00 €; Tag: max. 15,00 €', hours: DUR },
+  // Ravensburg
+  { n: 'Parkhaus Frauentor', lat: 47.78491, lon: 9.61566, g: 'g', src: PSH(null, 'Ravensburg'), h: 200,
+    fee: '1. bis 3. Std. je angefangene 30 Min. 1,00 € (1 Std.: 2,00 €); ab der 4. Std. je Std. 2,00 €; Nacht (20–6 Uhr): je angefangene 2 Std. 2,00 €; Tag: max. 15,00 €', hours: DUR },
+  // Reutlingen
+  { n: 'Parkhaus Am Bahnhof', lat: 48.49628, lon: 9.20850, g: 'g', src: PSH(143, 'Reutlingen'), h: 200,
+    fee: '15 Min.: 0,50 €; 1 Std.: 2,00 €; jede weitere 30 Min.: 1,00 €; Tag: max. 12,00 €', hours: DUR },
+  { n: 'Parkhaus Stadtmitte', lat: 48.49209, lon: 9.21391, g: 'g', src: PSH(145, 'Reutlingen'), h: 200,
+    fee: '15 Min.: 0,50 €; 1 Std.: 2,00 €; jede weitere Std.: 2,00 €; Tag: max. 12,00 €', hours: DUR },
+  // Schwäbisch Gmünd
+  { n: 'Parkdeck Rems', lat: 48.80332, lon: 9.80040, g: 'l', src: PSH(184, 'Schwäbisch Gmünd'),
+    fee: '6–19 Uhr: 30 Min. frei; 1 Std.: 1,00 €; jede weitere 30 Min.: 0,50 €; Nacht (19–6 Uhr): pauschal 2,00 €; Tag: max. 7,00 €', hours: DUR, note: 'Zugang laut Betreiber nur 7–20 Uhr. 58 Plätze in der Tiefgarage, dort nicht barrierefrei und ohne Aufzug.' },
+  { n: 'Fehrle-Parkhaus', lat: 48.80137, lon: 9.79037, g: 'g', src: PSH(185, 'Schwäbisch Gmünd'), h: 200,
+    fee: '6–19 Uhr: 30 Min. frei; 1 Std.: 1,00 €; jede weitere 30 Min.: 0,50 €; Nacht (19–6 Uhr): pauschal 2,00 €; Tag: max. 7,00 €', hours: DUR },
+  // Tuttlingen
+  { n: 'Parkhaus Innenstadt', lat: 47.98271, lon: 8.81822, g: 'g', src: PSH(159, 'Tuttlingen'), h: 210,
+    fee: '7–20 Uhr: je angefangene 20 Min. 0,50 € (1 Std.: 1,50 €); ab der 3. Std. je Std. 1,00 €, max. 10,00 €; Nacht (20–7 Uhr): pauschal 3,00 €; 24 Std.: max. 13,00 €', hours: DUR, note: '10 E-Ladepunkte auf der Einfahrtsebene.' },
+  { n: 'Parkhaus Stadthalle', lat: 47.98619, lon: 8.82472, g: 'g', src: PSH(164, 'Tuttlingen'), h: 210,
+    fee: '6–18 Uhr: je angefangene 20 Min. 0,50 € (1 Std.: 1,50 €); ab der 3. Std. je Std. 1,00 €, max. 10,00 €; Nacht (18–6 Uhr): pauschal 4,00 €; 24 Std.: max. 14,00 €', hours: DUR },
+  { n: 'Parkhaus Zentrum / Rathaus (am Seltenbach)', lat: 47.98545, lon: 8.82108, g: 'g', src: PSH(51, 'Tuttlingen'), h: 200,
+    fee: '7–20 Uhr: 30 Min.: 0,50 €; 1 Std.: 1,00 €; max. 6,00 €; Nacht (20–7 Uhr): je Std. 0,50 €, max. 3,00 €; 24 Std.: max. 7,00 €', hours: DUR },
+  // Villingen-Schwenningen
+  { n: 'Parkhaus Neue Tonhalle', lat: 48.05486, lon: 8.46245, g: 'g', src: PSH(135, 'Villingen-Schwenningen'), h: 200,
+    fee: '6–18 Uhr: 30 Min.: 1,00 €; 1 Std.: 2,00 €; jede weitere Std.: 2,00 €; Nacht (18–6 Uhr): je Std. 2,00 €, max. 6,00 €; Kulturtarif (Mo–Sa ab 18 Uhr, So ab 16 Uhr): 4,00 €; Tag: max. 12,00 €', hours: DUR },
+  { n: 'Parkhaus Theater am Ring', lat: 48.05849, lon: 8.45603, g: 'g', src: PSH(136, 'Villingen-Schwenningen'), h: 215,
+    fee: '6–18 Uhr: 30 Min.: 1,00 €; 1 Std.: 2,00 €; jede weitere Std.: 2,00 €; Nacht (18–6 Uhr): je Std. 2,00 €, max. 6,00 €; Kulturtarif (Mo–Sa ab 18 Uhr, So ab 16 Uhr): 4,00 €; Tag: max. 12,00 €', hours: DUR },
+  { n: 'Parkplatz Neckarhalle', lat: 48.05988, lon: 8.53777, g: 'l', src: PSH(171, 'Villingen-Schwenningen'),
+    fee: '6–15 Uhr: pauschal 2,00 €; 15–17 Uhr: 2,00 € für jede angefangene Stunde; 17–6 Uhr: pauschal 4,00 €', hours: DUR },
+  { n: 'Parkhaus Am Klinikum', lat: 48.06436, lon: 8.49973, g: 'g', src: PSH(187, 'Villingen-Schwenningen'), h: 200,
+    fee: '6–19 Uhr: 20 Min. frei; 1 Std.: 1,80 €; jede weitere Std.: 1,80 €, max. 9,00 €; Nacht (19–6 Uhr): je Std. 1,50 €, max. 4,50 €; 24 Std.: max. 13,50 €', hours: DUR },
+  { n: 'Parkhaus Inselhof', lat: 48.06188, lon: 8.46100, g: 'g', src: PSH(197, 'Villingen-Schwenningen'), h: 210,
+    fee: '6–18 Uhr: 30 Min.: 1,10 €; 1 Std.: 2,20 €; jede weitere Std.: 2,20 €, max. 11,00 €; Nacht (18–6 Uhr): je Std. 2,20 €, max. 6,50 €; 24 Std.: max. 15,00 €', hours: DUR },
 ];
